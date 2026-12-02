@@ -23,9 +23,10 @@ If someone edits the reviewed draft, the new revision needs its own approval. Th
 Open an existing project folder in your agent and give it this prompt.
 
 ```text
-Reuse my installed AnyDock if available. Otherwise get the latest release
-from https://github.com/skigsy/AnyDock/releases/latest and verify the checksum.
-Set it up in this project without overwriting my existing instructions.
+Reuse my stable AnyDock launcher if available. Otherwise get the latest release
+from https://github.com/skigsy/AnyDock/releases/latest, verify the archive checksum,
+and install the stable launcher as described in the bundled USAGE.md. Run setup here
+through that launcher. Preserve my existing project instructions.
 Start with [the work I want done].
 ```
 
@@ -37,8 +38,9 @@ Your agent checks the release checksum, sets up AnyDock, and adds its workflow t
 Open the folder that holds your projects and give your agent this prompt.
 
 ```text
-Get AnyDock from https://github.com/skigsy/AnyDock/releases/latest.
-Verify the release checksum. Set it up for this folder's existing and future projects.
+Reuse my stable AnyDock launcher or get the latest release from
+https://github.com/skigsy/AnyDock/releases/latest and verify its archive checksum.
+Use the bundled USAGE.md to install the launcher and set up this folder's projects.
 ```
 
 It runs `anydock setup --projects` once. Existing projects get their own workspace. Codex and Antigravity can set up new projects on first use when they have terminal and file access. All projects share one AnyDock executable. [Setup details](USAGE.md#install-in-a-new-workspace).
