@@ -1,8 +1,9 @@
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::io::Write;
 use std::{
     fs::{self, OpenOptions},
-    io::Write,
     path::PathBuf,
     process::{Command, Output, Stdio},
     thread,
