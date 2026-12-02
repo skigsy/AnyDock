@@ -6,7 +6,29 @@
 
 Open the extracted AnyDock folder for a blank workspace. To set up an existing project, ask your agent to run the verified executable with `-C <project> setup`. Setup adds the workflow to the project's `AGENTS.md` and preserves the existing text and adapters. Start a fresh session in that project when you want another agent to pick up the work.
 
-To use a newer binary with your existing workspace, run `anydock -C <workspace> upgrade --check`. A compatible workspace keeps its runs, workflow files, and approvals. For an earlier layout with a different `.version` marker, use `upgrade --check --from-marker <filename>` while the workspace is stopped. Use the same command without `--check` to publish the upgrade in place and preserve a verified sibling backup. Open that backup with the prior executable if you need to resume from the pre-upgrade state.
+To check a workspace with a newer binary, run `anydock -C <workspace-root> upgrade --check`. Pass the folder containing `anydock.version` itself. For a side workspace, pass `.anydock-work` explicitly. The command reports the checked root and binary version. Use `check --exact-root` for the same root validation. Ordinary `check` can discover a workspace from a child folder.
+
+For an earlier layout with a different `.version` marker, use `upgrade --check --from-marker <filename>` while the workspace is stopped. Use the same command without `--check` to publish the upgrade in place and preserve a verified sibling backup. Open that backup with the prior executable if you need to resume from the pre-upgrade state.
+
+## Update AnyDock on one machine
+
+Use the same local executable for all your projects. Download the release archive for your platform and its `SHA256SUMS.txt` and `MANIFEST.json`. Verify the archive checksum and extract it outside your workspaces. A push to the source repository leaves installed copies as they are.
+
+On the first installation, run the command below with the verified release executable, adding `--workspace <exact-root>` for each existing workspace you want checked. A new installation can start with an empty list. On later updates, omit `--workspace` to reuse the saved list, or supply the complete new list when projects move.
+
+```text
+<extracted-bin-anydock> installation switch --source <extracted-bin-anydock> --manifest <MANIFEST.json> --workspace <exact-root>
+```
+
+If you already verified an executable separately, you can provide its SHA-256 with `--sha256` in place of the manifest. The installer verifies the executable, preflights the workspace roots and switches the selected binary only after those checks pass. It keeps the previous binary. It leaves your workspace files, runs and approvals in place.
+
+Use the launcher path printed by `anydock installation status` in your PATH or harness settings. On Windows this is normally `%LOCALAPPDATA%\Programs\AnyDock\anydock.exe`. On Linux and macOS it is under `$XDG_DATA_HOME/anydock`, or `~/.local/share/anydock`. Use the stable path once, including for a local MCP configuration. The installation commands also accept `--root <install-directory>` for a separate user installation.
+
+New AnyDock invocations use the selected release. A running MCP session keeps the process it started with until it reconnects.
+
+Run `anydock installation rollback` from the launcher to restore the previous selection. It checks the saved workspace roots again. The launcher stays available for rollback if the selected executable is missing or damaged. A release that changes the workspace data format requires a separate migration with a verified backup.
+
+Routine switches leave the launcher executable in place. If a release calls for a launcher refresh, run the verified extracted executable directly with `--refresh-launcher` on the switch command above. The launcher keeps the same path. On Windows, close other processes using the launcher and rerun the same command if a file sharing error interrupts the refresh.
 
 ## Skills and agent roles
 

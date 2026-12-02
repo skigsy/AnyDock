@@ -21,8 +21,8 @@
   <g font-family="Arial, Helvetica, sans-serif">
     <text x="42" y="61" fill="#f0b986" font-size="19" font-weight="700" letter-spacing="2.6">LOCAL AI WORKSPACE</text>
     <text x="40" y="151" fill="#fff2e6" font-family="Georgia, Times New Roman, serif" font-size="83" letter-spacing="-3">Any<tspan fill="#f5b87e">Dock</tspan></text>
-    <text x="44" y="211" fill="#f4e6dd" font-size="30">Pick up where you left off.</text>
-    <text x="45" y="249" fill="#cdbab2" font-size="23">One prompt to set it up.</text>
+    <text x="44" y="211" fill="#f4e6dd" font-size="29">Start a new chat. Keep your place.</text>
+    <text x="45" y="249" fill="#cdbab2" font-size="23">Your handoff lives in the project.</text>
   </g>
   <rect x="509" y="45" width="404" height="206" rx="17" fill="#17161b" stroke="#886252" stroke-width="2"/>
   <rect x="509" y="45" width="404" height="52" rx="17" fill="#2e2327"/>

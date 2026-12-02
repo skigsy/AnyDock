@@ -62,6 +62,7 @@ fn run(space: &Workspace, args: Vec<String>) -> Result<()> {
                 cli.command,
                 Command::Init
                     | Command::Setup { .. }
+                    | Command::Installation { .. }
                     | Command::Upgrade { .. }
                     | Command::Session
                     | Command::Mcp { .. }

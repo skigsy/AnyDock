@@ -1,6 +1,8 @@
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
+    io::Write,
     path::PathBuf,
     process::{Command, Output, Stdio},
     thread,
@@ -97,6 +99,207 @@ fn blank_is_valid_idle_and_git_free() {
     assert_eq!(fs::read_dir(space.0.path()).unwrap().count(), 1);
     space.write("anydock.version", "2");
     space.fails(&["check"], "unsupported workspace version");
+}
+
+#[test]
+fn upgrade_checks_the_exact_root_and_names_both_it_and_the_binary() {
+    let space = Space::new();
+    fs::create_dir(space.path("child")).unwrap();
+    space.fails(
+        &["-C", "child", "upgrade", "--check"],
+        "Pass the exact workspace root",
+    );
+    space.fails(
+        &["-C", "child", "check", "--exact-root"],
+        "Pass the exact workspace root",
+    );
+    assert!(space.ok(&["-C", "child", "check"]).contains("0 runs"));
+    let checked = space.ok(&["upgrade", "--check"]);
+    assert!(
+        checked.contains(
+            &space
+                .0
+                .path()
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .to_string()
+        )
+    );
+    assert!(checked.contains(concat!("AnyDock ", env!("CARGO_PKG_VERSION"))));
+    assert_eq!(fs::read_dir(space.path("child")).unwrap().count(), 0);
+}
+
+#[test]
+fn installation_switch_and_rollback_preserve_the_workspace_and_launcher() {
+    let space = Space::new();
+    space.ok(&[
+        "run",
+        "reviewed",
+        "--brief",
+        "Authorized test",
+        "--work",
+        "Draft.",
+        "--output",
+        "handoff.md",
+        "--review",
+        "Accept the draft?",
+    ]);
+    space.write(
+        "runs/reviewed/stages/01-work/outputs/handoff.md",
+        "Draft for review.\n",
+    );
+    space.ok(&["complete", "reviewed", "01-work", "--attempt", "1"]);
+    let review = space.ok(&["review", "reviewed"]);
+    let token = revision(&review);
+    let state_path = space.path("runs/reviewed/.anydock/state.json");
+    let state = fs::read(&state_path).unwrap();
+
+    let fixture = tempfile::tempdir().unwrap();
+    let installed = fixture.path().join("installed");
+    let control = installed.join("anydock-installation");
+    let selection = control.join("selection.json");
+    let exe = format!("anydock{}", std::env::consts::EXE_SUFFIX);
+    let original = PathBuf::from(env!("CARGO_BIN_EXE_anydock"));
+    let different = fixture.path().join(&exe);
+    #[cfg(windows)]
+    {
+        fs::copy(&original, &different).unwrap();
+        OpenOptions::new()
+            .append(true)
+            .open(&different)
+            .unwrap()
+            .write_all(b"test release with different bytes")
+            .unwrap();
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let original = original.to_str().unwrap().replace('\'', "'\\''");
+        fs::write(&different, format!("#!/bin/sh\nexec '{original}' \"$@\"\n")).unwrap();
+        fs::set_permissions(&different, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let digest = |path: &PathBuf| format!("{:x}", Sha256::digest(fs::read(path).unwrap()));
+    let first_sha = digest(&original);
+    let second_sha = digest(&different);
+    let launcher = installed.join(&exe);
+    let command = || {
+        let mut command = space.command(&["installation", "--root"]);
+        command.arg(&installed);
+        command
+    };
+    let switch = |path: &PathBuf, sha: &str| {
+        let mut command = command();
+        command
+            .args(["switch", "--source"])
+            .arg(path)
+            .args(["--sha256", sha]);
+        command
+    };
+    let launch = |args: &[&str]| {
+        Command::new(&launcher)
+            .current_dir(space.0.path())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let active = || {
+        let value: Value = serde_json::from_slice(&fs::read(&selection).unwrap()).unwrap();
+        value["active"]["sha256"].as_str().unwrap().to_owned()
+    };
+
+    assert!(
+        !switch(&original, &"0".repeat(64))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!selection.exists());
+    fs::create_dir(space.path("child")).unwrap();
+    assert!(
+        !switch(&original, &first_sha)
+            .arg("--workspace")
+            .arg(space.path("child"))
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(!selection.exists());
+    fs::write(control.join("launcher.sha256"), &second_sha).unwrap();
+    good(
+        switch(&original, &first_sha)
+            .arg("--workspace")
+            .arg(space.0.path())
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(active(), first_sha);
+    let launcher_bytes = fs::read(&launcher).unwrap();
+    assert!(good(launch(&["handoff", "reviewed"])).contains(token));
+
+    let initial_selection = fs::read(&selection).unwrap();
+    let mut bad_epoch: Value = serde_json::from_slice(&initial_selection).unwrap();
+    bad_epoch["active"]["data_epoch"] = json!(2);
+    let incompatible = serde_json::to_vec(&bad_epoch).unwrap();
+    fs::write(&selection, &incompatible).unwrap();
+    let rejected = switch(&different, &second_sha).output().unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("changes the workspace data format")
+    );
+    assert_eq!(fs::read(&selection).unwrap(), incompatible);
+    fs::write(&selection, &initial_selection).unwrap();
+
+    if cfg!(debug_assertions) {
+        let cut = switch(&different, &second_sha)
+            .env("ANYDOCK_TEST_STOP", "before-installation-switch")
+            .output()
+            .unwrap();
+        assert_eq!(cut.status.code(), Some(71));
+        assert_eq!(fs::read(&selection).unwrap(), initial_selection);
+        assert!(good(launch(&["handoff", "reviewed"])).contains(token));
+    }
+
+    good(switch(&different, &second_sha).output().unwrap());
+    good(switch(&different, &second_sha).output().unwrap());
+    assert_eq!(active(), second_sha);
+    assert!(good(launch(&["handoff", "reviewed"])).contains(token));
+    assert_eq!(fs::read(&launcher).unwrap(), launcher_bytes);
+
+    let other_space = Space::new();
+    let previous = control.join(&first_sha).join(&exe);
+    let before = fs::read(&selection).unwrap();
+    fs::remove_file(&previous).unwrap();
+    let rejected = switch(&different, &second_sha)
+        .arg("--workspace")
+        .arg(other_space.0.path())
+        .output()
+        .unwrap();
+    assert!(!rejected.status.success());
+    assert!(
+        String::from_utf8_lossy(&rejected.stderr).contains("could not verify the rollback target")
+    );
+    assert_eq!(fs::read(&selection).unwrap(), before);
+    fs::copy(&original, previous).unwrap();
+
+    fs::remove_file(control.join(&second_sha).join(&exe)).unwrap();
+    assert!(!launch(&["--version"]).status.success());
+    #[cfg(windows)]
+    assert!(
+        !Command::new(launcher.with_file_name("ANYDOCK.EXE"))
+            .arg("--version")
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    good(launch(&["-C", ".", "installation", "rollback"]));
+    assert_eq!(active(), first_sha);
+    assert!(good(launch(&["handoff", "reviewed"])).contains(token));
+    assert_eq!(fs::read(&state_path).unwrap(), state);
+    assert_eq!(fs::read(&launcher).unwrap(), launcher_bytes);
 }
 
 #[test]

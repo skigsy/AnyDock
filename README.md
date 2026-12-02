@@ -1,39 +1,14 @@
 # AnyDock
 
-**Pick up AI work where you left off.**
+**Start a new chat. Keep your place.**
 
-You open a new chat to finish a project. The files are still there. Which draft was ready? What did you approve? What was the agent supposed to do next?
+AnyDock keeps the current draft, what you approved, and the next action in your project folder. Open that folder with another session, model, or agent and ask it to continue. The handoff is right there in Markdown.
 
-AnyDock is a small local workspace that saves the task, current files, and pending decisions alongside your project. Open the same folder in another session or agent and tell it to continue.
+> I use AnyDock in my daily AI work. When I come back to a project, I want to see the file that needs my decision and what happens after I make it. — Micah Robertson
 
-[**Start with one prompt**](#one-prompt-setup) · [See a real handoff](#see-a-real-handoff) · [Download](#get-anydock)
+[**Start with one prompt**](#one-prompt-setup) · [See a real handoff](#see-a-real-handoff) · [Download v0.2.2](#get-anydock)
 
 ![AnyDock keeps the current draft, next step, and pending decision in the project folder.](docs/assets/anydock-banner.svg)
-
-## One-prompt setup
-
-Open an existing project folder in your agent and give it this prompt.
-
-```text
-Get AnyDock 0.2.1 or later from https://github.com/skigsy/AnyDock/releases.
-Verify the release checksum, then set it up in this project for future work.
-Start with [the work you want done].
-```
-
-Your agent checks the release checksum, sets up AnyDock, and adds its workflow to the project's `AGENTS.md`. Your existing instructions stay in place. After that, describe the work as usual. The agent starts or resumes the run, saves a checkpoint when it pauses, and leaves a handoff for the next session.
-
-### Set up a folder of projects
-
-Open the folder that holds your projects and give your agent this prompt.
-
-```text
-Get AnyDock 0.2.1 or later from https://github.com/skigsy/AnyDock/releases.
-Verify the release checksum. Set it up for this folder's existing and future projects.
-```
-
-It runs `anydock setup --projects` once. Existing projects get their own workspace. Codex and Antigravity can set up new projects on first use when they have terminal and file access. All projects share one AnyDock executable. [Setup details](USAGE.md#install-in-a-new-workspace).
-
-![Two projects share one AnyDock install and an optional library of skills and agent roles. Each project keeps its own rules, runs, and decisions.](docs/assets/project-layout.svg)
 
 ## See a real handoff
 
@@ -43,13 +18,46 @@ An agent writes a budget summary and stops for review. In a fresh chat, you say 
 
 If someone edits the reviewed draft, the new revision needs its own approval. The earlier draft and decision remain in the run history. [Run the budget example](docs/example.md).
 
-## Keep the workspace small and portable
+## One-prompt setup
 
-- **One binary and local files.** A new workspace starts empty. A run stores the brief, selected inputs, outputs, and decisions for that task. Run files are ignored by Git by default.
-- **Change agents when you want.** Project rules live in `AGENTS.md`. Skills use `SKILL.md` and roles use Markdown. An agent that can read the folder can use those same definitions. Projects can share a library or keep their own versions. [Skills and agent roles](USAGE.md#skills-and-agent-roles).
-- **Keep what you learned.** Save an approved correction as editable guidance for the next run. When new inputs arrive, a managed workflow can retain results and approvals whose declared inputs still match. [Reuse a workflow](USAGE.md#make-the-next-run-better).
+Open an existing project folder in your agent and give it this prompt.
 
-Your agent supplies the model. The Rust executable checks files, records run state locally, and ties review decisions to exact revisions.
+```text
+Reuse my installed AnyDock if available. Otherwise get the latest release
+from https://github.com/skigsy/AnyDock/releases/latest and verify the checksum.
+Set it up in this project without overwriting my existing instructions.
+Start with [the work I want done].
+```
+
+Your agent checks the release checksum, sets up AnyDock, and adds its workflow to the project's `AGENTS.md`. Your existing instructions stay in place. After that, describe the work as usual. The agent starts or resumes the run, saves a checkpoint when it pauses, and leaves a handoff for the next session.
+
+<details>
+<summary>Set up a folder of projects</summary>
+
+Open the folder that holds your projects and give your agent this prompt.
+
+```text
+Get AnyDock from https://github.com/skigsy/AnyDock/releases/latest.
+Verify the release checksum. Set it up for this folder's existing and future projects.
+```
+
+It runs `anydock setup --projects` once. Existing projects get their own workspace. Codex and Antigravity can set up new projects on first use when they have terminal and file access. All projects share one AnyDock executable. [Setup details](USAGE.md#install-in-a-new-workspace).
+
+![Two projects share one AnyDock install and an optional library of skills and agent roles. Each project keeps its own rules, runs, and decisions.](docs/assets/project-layout.svg)
+
+</details>
+
+## What stays with the project
+
+- **Working memory.** Each run keeps its brief, selected inputs, drafts, and review history in local files. A new workspace starts empty, and run files are ignored by Git by default.
+- **Instructions you can take with you.** Project rules live in `AGENTS.md`. Skills and agent roles use Markdown. Any agent with access to the folder can read the same files. Projects can share a library or keep their own versions. [Skills and agent roles](USAGE.md#skills-and-agent-roles)
+- **Lessons from the last run.** Save an approved correction as editable guidance. On the next run, AnyDock can reuse results and approvals whose declared inputs still match. [Reuse a workflow](USAGE.md#make-the-next-run-better)
+
+## One install for your projects
+
+Point your tools at one stable launcher. AnyDock checks the registered project roots before switching releases and keeps the previous binary available for rollback. Runs and approvals stay in their original folders. [Switch and roll back](USAGE.md#update-anydock-on-one-machine)
+
+The Rust CLI gives you a native executable for file validation, atomic state updates, and review decisions tied to exact revisions. Your agent supplies the model. AnyDock has no model API, background service, or cloud account to configure.
 
 ## Where it fits
 

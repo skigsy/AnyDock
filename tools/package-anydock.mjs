@@ -30,7 +30,7 @@ const product = {
     '.github/workflows/ci.yml', '.github/workflows/release.yml',
     'docs/example.md', 'docs/assets/anydock-banner.svg', 'docs/assets/project-layout.svg',
     'docs/assets/workspace-handoff.svg',
-    'tools/package-anydock.mjs', 'tools/assemble-release.mjs',
+    'tools/package-anydock.mjs', 'tools/assemble-release.mjs', 'tools/verify-installation.mjs',
   ]),
 }
 

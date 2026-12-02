@@ -1,7 +1,9 @@
 use crate::{
     check,
     storage::{copy_exact, fault, fingerprint, lock_file, sync_dir},
-    workspace::{self, VERSION_FILE, Workspace, directory, file, optional, slug, write_new},
+    workspace::{
+        self, VERSION_FILE, Workspace, directory, display_native, file, optional, slug, write_new,
+    },
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -21,9 +23,7 @@ pub fn run(
 ) -> Result<()> {
     let root = start.canonicalize()?;
     if marker.is_none() || workspace::has_marker(&root)? {
-        check(&Workspace::open(&root)?)?;
-        println!("This workspace is compatible with this binary.");
-        return Ok(());
+        return check_exact(&root);
     }
     let marker = marker.context("choose the previous workspace marker")?;
     let layout = marker
@@ -84,7 +84,7 @@ pub fn run(
     )?;
     planned.insert(previous.clone(), file_digest(&validation.join(previous))?);
     write_new(&validation.join(VERSION_FILE), b"1\n")?;
-    check(&Workspace::open(&validation)?)?;
+    check(&Workspace::open_exact(&validation)?)?;
     ensure!(
         source == workspace_files(&root, marker, &namespace)?,
         "workspace changed during verification; retry when its files are saved"
@@ -94,6 +94,11 @@ pub fn run(
     }
     if check_only {
         println!("Upgrade check passed. The original workspace is unchanged.");
+        println!(
+            "Checked {} with AnyDock {}.",
+            display_native(&root),
+            env!("CARGO_PKG_VERSION")
+        );
         return Ok(());
     }
 
@@ -122,6 +127,18 @@ pub fn run(
         "Upgraded this workspace in place. Verified previous-workspace backup: {}",
         backup.display()
     );
+    Ok(())
+}
+
+pub fn check_exact(start: &Path) -> Result<()> {
+    let space = Workspace::open_exact(start)?;
+    check(&space).with_context(|| format!("check workspace {}", display_native(&space.root)))?;
+    println!(
+        "Checked {} with AnyDock {}.",
+        display_native(&space.root),
+        env!("CARGO_PKG_VERSION")
+    );
+    println!("This workspace is compatible with this binary.");
     Ok(())
 }
 

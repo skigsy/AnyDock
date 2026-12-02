@@ -42,7 +42,7 @@ fn setup_in(start: &Path, home: Option<&Path>) -> Result<()> {
     let root = start.canonicalize()?;
     ensure!(root.is_dir(), "expected a folder that contains projects");
     let home = home.map(Path::canonicalize).transpose()?;
-    let executable = env::current_exe()?;
+    let executable = crate::installation::invocation_path()?;
     let id = crate::storage::hash(root.as_os_str().as_encoded_bytes());
     let native_rules = rules(&root, &executable)?;
     let root_instructions = file(&root, "AGENTS.md")?;

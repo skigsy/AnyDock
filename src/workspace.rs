@@ -135,6 +135,20 @@ pub struct Plan {
 }
 
 impl Workspace {
+    pub fn open_exact(start: &Path) -> Result<Self> {
+        let root = start.canonicalize()?;
+        ensure!(root.is_dir(), "expected a workspace directory");
+        ensure!(
+            has_marker(&root)?,
+            "no {VERSION_FILE} at {}. Pass the exact workspace root, including .anydock-work if used",
+            display_native(&root)
+        );
+        Ok(Self {
+            start: root.clone(),
+            root,
+        })
+    }
+
     pub fn open(start: &Path) -> Result<Self> {
         let start = start.canonicalize()?;
         ensure!(start.is_dir(), "expected a workspace directory");
@@ -243,7 +257,10 @@ impl Workspace {
         fs::create_dir_all(&meta)?;
         let executable = file(&meta, "executable")?;
         let previous = optional(fs::read(&executable))?;
-        let location = format!("{}\n", display_native(&std::env::current_exe()?));
+        let location = format!(
+            "{}\n",
+            display_native(&crate::installation::invocation_path()?)
+        );
         replace_setup_file(&executable, previous.as_deref(), location.as_bytes())?;
 
         let previous = optional(fs::read(&instructions))?;

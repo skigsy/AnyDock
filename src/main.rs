@@ -6,6 +6,7 @@ mod delivery;
 mod engine;
 mod handoff;
 mod input_scope;
+mod installation;
 mod learning;
 mod mcp;
 mod policy;
@@ -59,6 +60,15 @@ enum Command {
         #[arg(long)]
         projects: bool,
     },
+    /// Select a verified release for this user without migrating project data.
+    #[command(display_order = 16)]
+    Installation {
+        /// Override the per-user installation folder.
+        #[arg(long, global = true)]
+        root: Option<PathBuf>,
+        #[command(subcommand)]
+        action: installation::Action,
+    },
     /// Verify workspace compatibility or bring an older local layout forward in place.
     #[command(display_order = 17)]
     Upgrade {
@@ -86,7 +96,11 @@ enum Command {
     },
     /// Validate this workspace and its run and workflow definitions.
     #[command(display_order = 16)]
-    Check,
+    Check {
+        /// Require an AnyDock marker in the specified directory itself.
+        #[arg(long)]
+        exact_root: bool,
+    },
     /// Process local CLI requests over standard input.
     #[command(hide = true)]
     Session,
@@ -447,8 +461,17 @@ enum TransferCommand {
 }
 
 fn main() -> ExitCode {
-    match execute(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    match installation::launch().and_then(|status| match status {
+        Some(status) if status.success() => Ok(ExitCode::SUCCESS),
+        Some(status) => Ok(ExitCode::from(
+            status
+                .code()
+                .and_then(|code| u8::try_from(code).ok())
+                .unwrap_or(1),
+        )),
+        None => execute(Cli::parse()).map(|()| ExitCode::SUCCESS),
+    }) {
+        Ok(code) => code,
         Err(err) => {
             eprintln!("anydock: {err:#}");
             ExitCode::FAILURE
@@ -462,6 +485,8 @@ fn execute(cli: Cli) -> Result<()> {
         Command::Init => return Workspace::init(&start),
         Command::Setup { projects: true } => return portfolio::setup(&start),
         Command::Setup { projects: false } => return Workspace::setup(&start),
+        Command::Installation { root, action } => return installation::run(root, action),
+        Command::Check { exact_root: true } => return upgrade::check_exact(&start),
         Command::Upgrade {
             check,
             from_marker,
@@ -479,7 +504,8 @@ fn execute(cli: Cli) -> Result<()> {
 
 fn dispatch(space: &Workspace, command: Command) -> Result<()> {
     match command {
-        Command::Check => check(space),
+        Command::Check { exact_root: false } => check(space),
+        Command::Check { exact_root: true } => upgrade::check_exact(&space.start),
         Command::Daily {
             feed,
             add_feed,
@@ -488,6 +514,7 @@ fn dispatch(space: &Workspace, command: Command) -> Result<()> {
         Command::Queue { all, json, sources } => queue::show(space, all, json, sources),
         Command::Init
         | Command::Setup { .. }
+        | Command::Installation { .. }
         | Command::Upgrade { .. }
         | Command::Session
         | Command::Mcp { .. } => {
