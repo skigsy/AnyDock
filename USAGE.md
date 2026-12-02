@@ -30,6 +30,37 @@ Run `anydock installation rollback` from the launcher to restore the previous se
 
 Routine switches leave the launcher executable in place. If a release calls for a launcher refresh, run the verified extracted executable directly with `--refresh-launcher` on the switch command above. The launcher keeps the same path. On Windows, close other processes using the launcher and rerun the same command if a file sharing error interrupts the refresh.
 
+## Cross-project dependency preflight
+
+Create `.anydock/dependencies.json` in a local catalog directory to opt in. The catalog can be outside the projects it describes and needs no workspace marker. Keep the policy and receipts private. Each check is a command you trust to run in the consumer project directory.
+
+```json
+{
+  "version": 1,
+  "projects": {"provider": "../provider", "consumer": "../consumer"},
+  "surfaces": {"contract": {"provider": "provider", "files": ["contract.json"]}},
+  "checks": [{
+    "surface": "contract",
+    "consumer": "consumer",
+    "command": ["python", "check_contract.py"],
+    "files": ["check_contract.py"],
+    "timeout_seconds": 60
+  }]
+}
+```
+
+```text
+anydock -C <catalog> dependencies impact --surface contract
+anydock -C <catalog> dependencies check --surface contract
+anydock -C <catalog> dependencies check --surface contract -- <release-command> <arguments>
+```
+
+Use `--changed <file>` to select a surface by an exact declared file. Pass an absolute path or a path relative to the catalog. Repeat `--surface` or `--changed` for a change touching multiple interfaces. Impact shows direct consumers and follows the declared interfaces of affected consumers to identify further checks.
+
+The provider's `files` are relative to its project root. Include the exact built artifact if that is what you deploy. Each check receives `ANYDOCK_INTERFACE` and `ANYDOCK_PROVIDER_ROOT`. Use those values to test the candidate in place. Include the check script and its declared inputs under the check's `files`, relative to the consumer root. The default timeout is 120 seconds. `inventory` can point to an existing local JSON inventory relative to the catalog. If a check names a `relationship` ID, the inventory must contain that connection with `from` equal to the consumer and `to` equal to the provider. Inventory edges without a configured check remain descriptive.
+
+The release command starts only after each selected interface has a consumer check, all affected checks pass, and the declared files and policy still match the checked bytes. Use a release command that deploys that exact candidate. The gate applies to releases invoked through the command above. Existing human release authorization still applies. Receipts under `.anydock/dependency-preflights/` show the checked files, hashes, consumer outcomes, and release result. The impact command only reads.
+
 ## Skills and agent roles
 
 Keep the authored definitions with your files. AnyDock setup adds discovery instructions to `AGENTS.md`. An agent that reads those instructions and can access the files can use the definitions directly.

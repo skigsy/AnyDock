@@ -3,6 +3,7 @@ mod approval;
 mod bundle;
 mod daily;
 mod delivery;
+mod dependencies;
 mod engine;
 mod handoff;
 mod input_scope;
@@ -93,6 +94,11 @@ enum Command {
         /// Remove a feed by name. The producer's files and existing snapshots stay available.
         #[arg(long, value_name = "NAME", conflicts_with = "feed")]
         remove_feed: Vec<String>,
+    },
+    /// Preview downstream impact and run explicitly configured compatibility checks.
+    Dependencies {
+        #[command(subcommand)]
+        action: dependencies::Action,
     },
     /// Validate this workspace and its run and workflow definitions.
     #[command(display_order = 16)]
@@ -486,6 +492,7 @@ fn execute(cli: Cli) -> Result<()> {
         Command::Setup { projects: true } => return portfolio::setup(&start),
         Command::Setup { projects: false } => return Workspace::setup(&start),
         Command::Installation { root, action } => return installation::run(root, action),
+        Command::Dependencies { action } => return dependencies::run(&start, action),
         Command::Check { exact_root: true } => return upgrade::check_exact(&start),
         Command::Upgrade {
             check,
@@ -515,6 +522,7 @@ fn dispatch(space: &Workspace, command: Command) -> Result<()> {
         Command::Init
         | Command::Setup { .. }
         | Command::Installation { .. }
+        | Command::Dependencies { .. }
         | Command::Upgrade { .. }
         | Command::Session
         | Command::Mcp { .. } => {

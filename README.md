@@ -1,14 +1,14 @@
 # AnyDock
 
-**Start a new chat. Keep your place.**
+**Switch agents. Keep the work.**
 
-AnyDock keeps the current draft, what you approved, and the next action in your project folder. Open that folder with another session, model, or agent and ask it to continue. The handoff is right there in Markdown.
+AnyDock gives your project a handoff that outlasts the agent, model, or harness you started with. The brief, working files, checkpoints, and exact review decisions live in your project folder. Open it with another agent and say **“Pick up where we left off.”**
 
 > I use AnyDock in my daily AI work. When I come back to a project, I want to see the file that needs my decision and what happens after I make it. — Micah Robertson
 
-[**Start with one prompt**](#one-prompt-setup) · [See a real handoff](#see-a-real-handoff) · [Download v0.2.2](#get-anydock)
+[**Start with one prompt**](#one-prompt-setup) · [See a real handoff](#see-a-real-handoff) · [Download](#get-anydock)
 
-![AnyDock keeps the current draft, next step, and pending decision in the project folder.](docs/assets/anydock-banner.svg)
+![Switch agents and keep your place. AnyDock holds the current draft and pending decision in the project folder.](docs/assets/anydock-banner.svg)
 
 ## See a real handoff
 
@@ -16,7 +16,7 @@ An agent writes a budget summary and stops for review. In a fresh chat, you say 
 
 ![The budget review and the fresh session show the same pending question and revision, cb6d29ca.](docs/assets/workspace-handoff.svg)
 
-If someone edits the reviewed draft, the new revision needs its own approval. The earlier draft and decision remain in the run history. [Run the budget example](docs/example.md).
+The next agent can open the draft, show you the decision, and see which work is waiting on it. If you edit the draft in your own editor, AnyDock asks for approval on the new revision and keeps the previous draft and decision in the run history. [Run the budget example](docs/example.md).
 
 ## One-prompt setup
 
@@ -49,17 +49,24 @@ It runs `anydock setup --projects` once. Existing projects get their own workspa
 
 </details>
 
-## What stays with the project
+## What survives the switch
 
-- **Working memory.** Each run keeps its brief, selected inputs, drafts, and review history in local files. A new workspace starts empty, and run files are ignored by Git by default.
-- **Instructions you can take with you.** Project rules live in `AGENTS.md`. Skills and agent roles use Markdown. Any agent with access to the folder can read the same files. Projects can share a library or keep their own versions. [Skills and agent roles](USAGE.md#skills-and-agent-roles)
-- **Lessons from the last run.** Save an approved correction as editable guidance. On the next run, AnyDock can reuse results and approvals whose declared inputs still match. [Reuse a workflow](USAGE.md#make-the-next-run-better)
+- **Pick up halfway through.** The next agent gets the last checkpoint, the files it needs, and the next authorized action. After the outgoing agent stops, a managed takeover can give the incoming agent a new attempt. AnyDock then refuses a late completion from the old attempt. [Continue in another harness](USAGE.md#continue-in-another-harness)
+- **Carry your decisions forward.** A new agent sees exactly which revisions you approved and which still need a decision. When fresh inputs arrive for recurring work, AnyDock can carry forward verified results and approvals whose declared inputs still match. [Refresh a completed run](USAGE.md#refresh-a-completed-run)
+- **Take a run to another machine.** Pack its brief, declared files, archived drafts, and review history into a verified bundle. Import it into another workspace and continue there. [Move a run](USAGE.md#managed-runs)
+- **Keep the lessons you paid for.** Save a correction you want future agents to follow as editable workflow guidance. Project rules, skills, and roles are readable files the next agent can use. [Save a correction](USAGE.md#make-the-next-run-better) · [Skills and agent roles](USAGE.md#skills-and-agent-roles)
+
+A new workspace starts empty. Run files stay local and are ignored by Git by default.
 
 ## One install for your projects
 
 Point your tools at one stable launcher. AnyDock checks the registered project roots before switching releases and keeps the previous binary available for rollback. Runs and approvals stay in their original folders. [Switch and roll back](USAGE.md#update-anydock-on-one-machine)
 
-The Rust CLI gives you a native executable for file validation, atomic state updates, and review decisions tied to exact revisions. Your agent supplies the model. AnyDock has no model API, background service, or cloud account to configure.
+The Rust CLI gives you a native executable for file validation, atomic state updates, and review decisions tied to exact revisions. Bring a harness with file and terminal access to use those controls. Each harness supplies its own model, tools, accounts, and permissions.
+
+## Check who depends on your change
+
+Opt in to a local dependency catalog. When you change an interface, AnyDock names its direct and downstream consumers and can run their compatibility checks before starting your release command. Each check run leaves a local receipt with the file hashes and results. [Set up a dependency preflight](USAGE.md#cross-project-dependency-preflight)
 
 ## Where it fits
 

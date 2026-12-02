@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="960" height="296" viewBox="0 0 960 296" role="img" aria-labelledby="title description">
-  <title id="title">AnyDock keeps your place</title>
-  <desc id="description">An AnyDock project handoff shows the budget draft, the next step, and the decision waiting for review.</desc>
+  <title id="title">AnyDock keeps your work across agent switches</title>
+  <desc id="description">The ivory and outlined-gold AnyDock wordmark beside a project handoff showing the current draft and its next review action.</desc>
   <defs>
     <linearGradient id="bg" x2="1" y2="1">
       <stop stop-color="#2a2025"/>
@@ -20,8 +20,8 @@
   <path d="M458 44v208M441 148h52m-16-15 16 15-16 15" fill="none" stroke="#95705f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
   <g font-family="Arial, Helvetica, sans-serif">
     <text x="42" y="61" fill="#f0b986" font-size="19" font-weight="700" letter-spacing="2.6">LOCAL AI WORKSPACE</text>
-    <text x="40" y="151" fill="#fff2e6" font-family="Georgia, Times New Roman, serif" font-size="83" letter-spacing="-3">Any<tspan fill="#f5b87e">Dock</tspan></text>
-    <text x="44" y="211" fill="#f4e6dd" font-size="25">Start a new chat. Keep your place.</text>
+    <text x="40" y="151" fill="#f5f0e8" font-family="Georgia,'Times New Roman',serif" font-size="83" font-weight="400" letter-spacing="-1.8">Any<tspan dx="-3.6" fill="none" stroke="#e7ac69" stroke-width="2">Dock</tspan></text>
+    <text x="44" y="211" fill="#f4e6dd" font-size="25">Switch agents. Keep the work.</text>
     <text x="45" y="249" fill="#cdbab2" font-size="23">Your handoff lives in the project.</text>
   </g>
   <rect x="509" y="45" width="404" height="206" rx="17" fill="#17161b" stroke="#886252" stroke-width="2"/>
