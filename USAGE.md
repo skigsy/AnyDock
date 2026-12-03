@@ -32,6 +32,8 @@ Routine switches leave the launcher executable in place. If a release calls for 
 
 ## Cross-project dependency preflight
 
+Use AnyDock 0.2.3 or later for dependency preflight. Build the CLI from source if you have an earlier release installed.
+
 Create `.anydock/dependencies.json` in a local catalog directory to opt in. The catalog can be outside the projects it describes and needs no workspace marker. Keep the policy and receipts private. Each check is a command you trust to run in the consumer project directory.
 
 ```json
