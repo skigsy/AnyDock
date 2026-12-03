@@ -12,6 +12,7 @@ mod learning;
 mod mcp;
 mod policy;
 mod portfolio;
+mod preflight_process;
 mod quality;
 mod queue;
 mod quick;

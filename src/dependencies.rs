@@ -1,19 +1,21 @@
 use crate::{
-    storage::{fingerprint, lock_file, persist_replace, sync_dir},
+    preflight_process::run_check,
+    storage::{fingerprint, is_hash, lock_file, persist_replace, sync_dir},
     workspace::{directory, display_native, file},
 };
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, VecDeque},
-    ffi::OsString,
+    env,
+    ffi::{OsStr, OsString},
     fs::{self, File},
     io::{self, Write},
     path::{Path, PathBuf},
-    process::{Command, ExitStatus},
-    thread,
-    time::{Duration, Instant},
+    process::Command,
+    time::Duration,
 };
 
 const POLICY: &str = ".anydock/dependencies.json";
@@ -43,6 +45,12 @@ pub enum Action {
         #[arg(last = true, value_name = "RELEASE_COMMAND")]
         publish: Vec<OsString>,
     },
+    #[cfg(windows)]
+    #[command(hide = true)]
+    CheckWorker {
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -69,6 +77,7 @@ struct Check {
     consumer: String,
     relationship: Option<String>,
     command: Vec<String>,
+    command_sha256: Option<String>,
     #[serde(default)]
     files: Vec<String>,
     timeout_seconds: Option<u64>,
@@ -94,6 +103,7 @@ struct Relationship {
 }
 
 type Snapshot = BTreeMap<PathBuf, String>;
+type Bindings = BTreeMap<PathBuf, PathBuf>;
 
 #[derive(Serialize)]
 struct ResultEntry<'a> {
@@ -107,12 +117,20 @@ struct Receipt<'a> {
     started_at: String,
     selected: &'a BTreeSet<String>,
     files: Option<Snapshot>,
+    bindings: Bindings,
     checks: Vec<ResultEntry<'a>>,
     outcome: String,
 }
 
 pub fn run(start: &Path, action: Action) -> Result<()> {
+    #[cfg(windows)]
+    let action = match action {
+        Action::CheckWorker { command } => return crate::preflight_process::worker(&command),
+        action => action,
+    };
     let catalog = start.canonicalize()?;
+    let mut bindings = Bindings::new();
+    bind(&mut bindings, std::path::absolute(start)?, catalog.clone())?;
     let policy = file(&catalog, POLICY)?;
     ensure!(
         policy.is_file(),
@@ -122,6 +140,8 @@ pub fn run(start: &Path, action: Action) -> Result<()> {
     let (selection, publish) = match action {
         Action::Impact { selection } => (selection, None),
         Action::Check { selection, publish } => (selection, Some(publish)),
+        #[cfg(windows)]
+        Action::CheckWorker { .. } => unreachable!("handled before opening a catalog"),
     };
     let _lock = publish
         .as_ref()
@@ -141,7 +161,7 @@ pub fn run(start: &Path, action: Action) -> Result<()> {
         .transpose()?
         .unwrap_or_default();
     policy.validate(&inventory)?;
-    let selected = policy.select(&catalog, selection)?;
+    let selected = policy.select(&catalog, selection, &mut bindings)?;
     let affected = policy.affected(&selected);
 
     for name in &selected {
@@ -181,6 +201,7 @@ pub fn run(start: &Path, action: Action) -> Result<()> {
         started_at: chrono::Utc::now().to_rfc3339(),
         selected: &selected,
         files: None,
+        bindings,
         checks: Vec::new(),
         outcome: "blocked".into(),
     };
@@ -194,26 +215,47 @@ pub fn run(start: &Path, action: Action) -> Result<()> {
     println!("Receipt {}", display_native(&path));
     verdict?;
     if let Some((program, args)) = publish.split_first() {
+        let mut launched = false;
         let verdict = (|| {
-            verify(receipt.files.as_ref().context("missing checked snapshot")?)?;
+            let snapshot = receipt.files.as_ref().context("missing checked snapshot")?;
+            verify(snapshot, &receipt.bindings)?;
             println!("Compatibility checks passed. Starting the release command.");
             io::stdout().flush()?;
-            let status = Command::new(program)
+            let publisher = resolve_program(&catalog, &catalog, program, &mut Bindings::new())
+                .context("resolve the authorized release command")?;
+            let mut child = publisher
+                .command()
                 .args(args)
-                .current_dir(&catalog)
-                .status()?;
-            ensure!(status.success(), "release command exited with {status}");
+                .current_dir(command_path(&catalog).as_ref())
+                .env("ANYDOCK_PREFLIGHT_RECEIPT", command_path(&path).as_os_str())
+                .spawn()
+                .context("could not start the authorized release command")?;
+            launched = true;
+            let status = child.wait().context(
+                "release command exit status is unknown; inspect its result before retrying",
+            )?;
+            verify(snapshot, &receipt.bindings).with_context(|| {
+                format!("checked inputs changed after the release command started (observed {status}); inspect its result before retrying")
+            })?;
+            ensure!(
+                status.success(),
+                "release command exited with {status}; inspect its result before retrying"
+            );
             Ok::<_, anyhow::Error>(())
         })();
         receipt.outcome = match &verdict {
-            Ok(()) => "release succeeded".into(),
-            Err(error) => format!("release refused or failed: {error:#}"),
+            Ok(()) => "release command exited successfully".into(),
+            Err(error) if launched => format!("release needs inspection: {error:#}"),
+            Err(error) => format!("release command did not start: {error:#}"),
         };
-        let mut pending =
-            tempfile::NamedTempFile::new_in(path.parent().context("missing receipt folder")?)?;
-        write_receipt(&mut pending, &receipt)?;
-        persist_replace(pending, &path)?;
-        sync_dir(&folder)?;
+        let saved = (|| {
+            let mut pending = tempfile::NamedTempFile::new_in(&folder)?;
+            write_receipt(&mut pending, &receipt)?;
+            persist_replace(pending, &path)?;
+            sync_dir(&folder)?;
+            Ok::<_, anyhow::Error>(())
+        })();
+        saved.with_context(|| format!("release outcome could not be recorded at {}; inspect the publisher before retrying ({})", display_native(&path), receipt.outcome))?;
         verdict?;
     }
     Ok(())
@@ -266,6 +308,13 @@ impl Policy {
                 "{} needs a compatibility command",
                 check.consumer
             );
+            if let Some(hash) = &check.command_sha256 {
+                ensure!(
+                    is_hash(hash),
+                    "{} has an invalid command_sha256",
+                    check.consumer
+                );
+            }
             ensure!(
                 (1..=3600).contains(&check.timeout_seconds.unwrap_or(120)),
                 "invalid check timeout for {}",
@@ -288,48 +337,58 @@ impl Policy {
         Ok(())
     }
 
-    fn project(&self, catalog: &Path, id: &str) -> Result<PathBuf> {
-        let root = catalog.join(&self.projects[id]);
-        let root = root
+    fn project(&self, catalog: &Path, id: &str, bindings: &mut Bindings) -> Result<PathBuf> {
+        let declared = catalog.join(&self.projects[id]);
+        let root = declared
             .canonicalize()
-            .with_context(|| format!("project {id} at {}", display_native(&root)))?;
+            .with_context(|| format!("project {id} at {}", display_native(&declared)))?;
         ensure!(root.is_dir(), "project {id} must point to a directory");
+        bind(bindings, declared, root.clone())?;
         Ok(root)
     }
 
-    fn select(&self, catalog: &Path, selection: Selection) -> Result<BTreeSet<String>> {
+    fn select(
+        &self,
+        catalog: &Path,
+        selection: Selection,
+        bindings: &mut Bindings,
+    ) -> Result<BTreeSet<String>> {
         let mut selected = BTreeSet::new();
         for name in selection.surface {
             ensure!(
                 self.surfaces.contains_key(&name),
                 "unknown interface {name}"
             );
+            let surface = &self.surfaces[&name];
+            let root = self.project(catalog, &surface.provider, bindings)?;
+            for relative in &surface.files {
+                file(&root, relative).with_context(|| format!("interface {name}"))?;
+            }
             selected.insert(name);
         }
-        for path in selection.changed {
-            let declared = catalog
-                .join(&path)
-                .canonicalize()
-                .with_context(|| format!("changed file {}", display_native(&path)))?;
-            let mut matched = false;
+        let mut files = BTreeMap::<PathBuf, Vec<&str>>::new();
+        if !selection.changed.is_empty() {
+            // Resolve every declaration before matching. A malformed or unreachable provider
+            // cannot hide another consumer of the same file.
             for (name, surface) in &self.surfaces {
-                let Ok(root) = self.project(catalog, &surface.provider) else {
-                    continue;
-                };
-                if surface
-                    .files
-                    .iter()
-                    .any(|relative| file(&root, relative).is_ok_and(|p| p == declared))
-                {
-                    selected.insert(name.clone());
-                    matched = true;
+                let root = self.project(catalog, &surface.provider, bindings)?;
+                for relative in &surface.files {
+                    let path =
+                        file(&root, relative).with_context(|| format!("interface {name}"))?;
+                    files.entry(path).or_default().push(name);
                 }
             }
-            ensure!(
-                matched,
-                "no declared interface covers {}",
-                display_native(&declared)
-            );
+        }
+        for path in selection.changed {
+            let requested = catalog.join(&path);
+            let declared = requested
+                .canonicalize()
+                .with_context(|| format!("changed file {}", display_native(&path)))?;
+            let names = files.get(&declared).with_context(|| {
+                format!("no declared interface covers {}", display_native(&declared))
+            })?;
+            bind(bindings, requested, declared)?;
+            selected.extend(names.iter().map(|name| (*name).to_owned()));
         }
         Ok(selected)
     }
@@ -367,27 +426,35 @@ fn evaluate<'a>(
     let mut commands = Vec::new();
     for ((name, consumer), check) in affected {
         let surface = &policy.surfaces[*name];
-        let provider = policy.project(catalog, &surface.provider)?;
-        let consumer_root = policy.project(catalog, consumer)?;
+        let provider = policy.project(catalog, &surface.provider, &mut receipt.bindings)?;
+        let consumer_root = policy.project(catalog, consumer, &mut receipt.bindings)?;
         for (root, files) in [(&provider, &surface.files), (&consumer_root, &check.files)] {
             for relative in files {
                 let path = file(root, relative)?;
-                let sha = digest(&path)?;
-                if let Some(previous) = snapshot.insert(path.clone(), sha.clone()) {
-                    ensure!(
-                        previous == sha,
-                        "declared file changed during preflight: {}",
-                        display_native(&path)
-                    );
-                }
+                record(&mut snapshot, path)?;
             }
         }
-        let mut command = Command::new(&check.command[0]);
+        let program = resolve_program(
+            catalog,
+            &consumer_root,
+            OsStr::new(&check.command[0]),
+            &mut receipt.bindings,
+        )?;
+        let hash = record(&mut snapshot, program.resolved.clone())?;
+        if let Some(expected) = &check.command_sha256 {
+            ensure!(
+                &hash == expected,
+                "{consumer} checker SHA-256 mismatch at {}",
+                display_native(&program.resolved)
+            );
+        }
+        let mut command = program.command();
         command
             .args(&check.command[1..])
-            .current_dir(consumer_root)
+            .current_dir(command_path(&consumer_root).as_ref())
             .env("ANYDOCK_INTERFACE", name)
-            .env("ANYDOCK_PROVIDER_ROOT", display_native(&provider));
+            .env("ANYDOCK_PROVIDER_ROOT", command_path(&provider).as_os_str())
+            .env("ANYDOCK_CATALOG_ROOT", command_path(catalog).as_os_str());
         commands.push((
             name,
             consumer,
@@ -399,7 +466,7 @@ fn evaluate<'a>(
     let snapshot = receipt.files.as_ref().context("missing check snapshot")?;
     let mut failures = Vec::new();
     for (surface, consumer, mut command, timeout) in commands {
-        verify(snapshot)?;
+        verify(snapshot, &receipt.bindings)?;
         println!("Checking {consumer} against {surface}");
         io::stdout().flush()?;
         let result = run_check(&mut command, Duration::from_secs(timeout)).and_then(|status| {
@@ -420,23 +487,9 @@ fn evaluate<'a>(
             ));
         }
     }
-    verify(snapshot)?;
+    verify(snapshot, &receipt.bindings)?;
     ensure!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
-}
-
-fn run_check(command: &mut Command, timeout: Duration) -> Result<ExitStatus> {
-    let mut child = command.stdin(std::process::Stdio::null()).spawn()?;
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if let Some(status) = child.try_wait()? {
-            return Ok(status);
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    let _ = child.kill();
-    let _ = child.wait();
-    bail!("check timed out after {} seconds", timeout.as_secs())
 }
 
 fn label<'a>(inventory: &'a Inventory, id: &'a str) -> &'a str {
@@ -462,7 +515,144 @@ fn digest(path: &Path) -> Result<String> {
     fingerprint(File::open(path)?).with_context(|| display_native(path))
 }
 
-fn verify(snapshot: &Snapshot) -> Result<()> {
+fn bind(bindings: &mut Bindings, requested: PathBuf, resolved: PathBuf) -> Result<()> {
+    if let Some(old) = bindings.insert(requested.clone(), resolved.clone()) {
+        ensure!(
+            old == resolved,
+            "path now resolves elsewhere: {}",
+            display_native(&requested)
+        );
+    }
+    Ok(())
+}
+
+struct Executable {
+    requested: PathBuf,
+    resolved: PathBuf,
+}
+
+impl Executable {
+    fn command(&self) -> Command {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            let mut command = Command::new(&self.resolved);
+            command.arg0(&self.requested);
+            command
+        }
+        #[cfg(windows)]
+        Command::new(command_path(&self.requested).as_ref())
+    }
+}
+
+fn command_path(path: &Path) -> Cow<'_, Path> {
+    if cfg!(windows)
+        && path
+            .to_str()
+            .is_some_and(|value| value.starts_with(r"\\?\"))
+    {
+        return Cow::Owned(PathBuf::from(display_native(path)));
+    }
+    Cow::Borrowed(path)
+}
+
+fn resolve_program(
+    catalog: &Path,
+    consumer: &Path,
+    name: &OsStr,
+    bindings: &mut Bindings,
+) -> Result<Executable> {
+    let program = Path::new(name);
+    let requested = if let Some(relative) = name
+        .to_str()
+        .and_then(|name| name.strip_prefix("@catalog/"))
+    {
+        file(catalog, relative)?
+    } else if program.components().count() > 1 || program.is_absolute() {
+        consumer.join(program)
+    } else {
+        find_on_path(program)?
+    };
+    let resolved = requested.canonicalize().with_context(|| {
+        format!(
+            "resolve compatibility executable {}",
+            display_native(&requested)
+        )
+    })?;
+    ensure_executable(&resolved)?;
+    bind(bindings, requested.clone(), resolved.clone())?;
+    Ok(Executable {
+        requested,
+        resolved,
+    })
+}
+
+fn find_on_path(program: &Path) -> Result<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    #[cfg(windows)]
+    let suffixes = env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+    env::split_paths(&path)
+        .filter(|path| path.is_absolute())
+        .flat_map(|root| {
+            let requested = root.join(program);
+            #[cfg(windows)]
+            if requested.extension().is_none() {
+                return suffixes
+                    .split(';')
+                    .filter_map(|suffix| suffix.strip_prefix('.'))
+                    .filter(|suffix| {
+                        ["com", "exe", "bat", "cmd"]
+                            .iter()
+                            .any(|known| suffix.eq_ignore_ascii_case(known))
+                    })
+                    .map(|suffix| requested.with_extension(suffix))
+                    .collect();
+            }
+            vec![requested]
+        })
+        .find(|path| ensure_executable(path).is_ok())
+        .with_context(|| format!("could not find executable {program:?} on PATH"))
+}
+
+fn ensure_executable(path: &Path) -> Result<()> {
+    let metadata = path.metadata()?;
+    ensure!(
+        metadata.is_file(),
+        "executable must be a file: {}",
+        display_native(path)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            metadata.permissions().mode() & 0o111 != 0,
+            "executable permission is missing: {}",
+            display_native(path)
+        );
+    }
+    Ok(())
+}
+
+fn record(snapshot: &mut Snapshot, path: PathBuf) -> Result<String> {
+    let hash = digest(&path)?;
+    if let Some(previous) = snapshot.insert(path.clone(), hash.clone()) {
+        ensure!(
+            previous == hash,
+            "declared file changed during preflight: {}",
+            display_native(&path)
+        );
+    }
+    Ok(hash)
+}
+
+fn verify(snapshot: &Snapshot, bindings: &Bindings) -> Result<()> {
+    for (requested, resolved) in bindings {
+        ensure!(
+            requested.canonicalize().is_ok_and(|path| path == *resolved),
+            "path now resolves elsewhere: {}",
+            display_native(requested)
+        );
+    }
     for (path, sha) in snapshot {
         ensure!(
             digest(path)? == *sha,
