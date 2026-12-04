@@ -389,21 +389,21 @@ fn concurrent_local_releases_result_in_one_publication() {
     };
     let a = spawn();
     let b = spawn();
-    let output = [
-        success(a.wait_with_output().unwrap()),
-        success(b.wait_with_output().unwrap()),
-    ];
+    let mut output = Vec::new();
+    for result in [a.wait_with_output().unwrap(), b.wait_with_output().unwrap()] {
+        if result.status.success() {
+            output.push(success(result));
+        } else {
+            assert!(!String::from_utf8_lossy(&result.stdout).contains("Checking "));
+            failure(result, "dependency preflight is busy");
+        }
+    }
+    let retry = success(release_command(root, id).output().unwrap());
+    assert!(retry.contains("Already published ") && !retry.contains("Checking "));
     assert_eq!(
         output
             .iter()
             .filter(|text| text.lines().any(|line| line.starts_with("Published ")))
-            .count(),
-        1
-    );
-    assert_eq!(
-        output
-            .iter()
-            .filter(|text| text.contains("Already published "))
             .count(),
         1
     );
