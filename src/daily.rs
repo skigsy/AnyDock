@@ -761,24 +761,7 @@ fn inspect_runs(space: &Workspace, cutoff: DateTime<Local>, sections: &mut Secti
                     Ok(None) => {}
                 }
                 current_runs.insert(current.run);
-                let mut state = current.state;
-                while let Some(update) = state.update {
-                    let Ok(prior) = space
-                        .run(&update.from)
-                        .and_then(|path| LockedRun::inspect(&path))
-                    else {
-                        break;
-                    };
-                    let Some(prior) = prior else {
-                        break;
-                    };
-                    if prior.identity.as_ref() != Some(&update.identity)
-                        || !superseded.insert(update.from)
-                    {
-                        break;
-                    }
-                    state = prior;
-                }
+                recurring::note_superseded(space, &current.state, &mut superseded);
             }
             Ok(None) => {}
             Err(error) => writeln!(
@@ -1051,7 +1034,7 @@ fn output_links(run: &str, outputs: &[String]) -> String {
         .collect()
 }
 
-fn inline(text: &str) -> String {
+pub(crate) fn inline(text: &str) -> String {
     let mut result = String::new();
     for character in text.chars() {
         match character {

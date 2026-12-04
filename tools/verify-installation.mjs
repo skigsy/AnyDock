@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 
-const baselineVersion = '0.2.1'
-const baselineManifestSha = 'f4da51c6e08e7525eac6816b12088c088c5ee5f432876f17c6558ff317db6370'
+const baselineVersion = '0.2.2'
+const baselineManifestSha = '0f57a2bcff9cba0d9a4494f0a01e39c51075748d833ee0ad7284992eb27e6069'
 const baselineUrl = 'https://github.com/skigsy/AnyDock/releases/download/v' + baselineVersion + '/'
 const platform = {
   'win32-x64': 'windows-x64',

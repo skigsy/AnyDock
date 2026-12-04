@@ -16,6 +16,7 @@ mod preflight_process;
 mod quality;
 mod queue;
 mod quick;
+mod recovery;
 mod recurring;
 mod reference;
 mod review;
@@ -174,18 +175,13 @@ enum Command {
         #[arg(long)]
         quiet: bool,
     },
-    /// List current recurring tasks and their next actions without changing state.
+    /// Read current recurring work or an explicitly selected portfolio.
     #[command(display_order = 13)]
-    Queue {
-        /// Include completed current runs.
-        #[arg(long)]
-        all: bool,
-        /// Emit the task list as JSON.
-        #[arg(long)]
-        json: bool,
-        /// Compare saved source files against the last submitted packet.
-        #[arg(long)]
-        sources: bool,
+    Queue(queue::portfolio::Options),
+    /// Find and restore a bundle pinned to an exact pending review.
+    Recovery {
+        #[command(subcommand)]
+        action: recovery::Action,
     },
     /// Show current status and the next action. Omit RUN to see all runs.
     #[command(display_order = 6)]
@@ -494,6 +490,7 @@ fn execute(cli: Cli) -> Result<()> {
         Command::Setup { projects: false } => return Workspace::setup(&start),
         Command::Installation { root, action } => return installation::run(root, action),
         Command::Dependencies { action } => return dependencies::run(&start, action),
+        Command::Queue(options) if options.selected() => return options.show(&start),
         Command::Check { exact_root: true } => return upgrade::check_exact(&start),
         Command::Upgrade {
             check,
@@ -519,7 +516,8 @@ fn dispatch(space: &Workspace, command: Command) -> Result<()> {
             add_feed,
             remove_feed,
         } => daily::write(space, &feed, &add_feed, &remove_feed),
-        Command::Queue { all, json, sources } => queue::show(space, all, json, sources),
+        Command::Queue(options) => options.show_local(space),
+        Command::Recovery { action } => recovery::run(space, action),
         Command::Init
         | Command::Setup { .. }
         | Command::Installation { .. }
@@ -647,11 +645,13 @@ fn dispatch(space: &Workspace, command: Command) -> Result<()> {
             diff,
             ..
         } => {
+            let waiting = !reconcile && !diff && recovery::show_missing(space, run.as_deref())?;
             let runs = match run {
+                Some(_) if waiting => Vec::new(),
                 Some(id) => vec![id],
                 None => names(&space.root, "runs")?,
             };
-            if runs.is_empty() {
+            if runs.is_empty() && !waiting {
                 println!("Workspace is idle. No runs.");
             }
             let mut errors = 0;
@@ -1118,11 +1118,12 @@ fn dispatch_transfer(space: &Workspace, command: TransferCommand) -> Result<()> 
         TransferCommand::Pack { run, bundle } => with_run(space, &run, |path, _, state| {
             bundle::pack(space, path, &run, state, &bundle)
         }),
-        TransferCommand::Unpack { bundle, run } => bundle::unpack(space, &bundle, &run),
+        TransferCommand::Unpack { bundle, run } => recovery::unpack(space, &bundle, &run),
     }
 }
 
 fn check(space: &Workspace) -> Result<()> {
+    recovery::check(space)?;
     let runs = names(&space.root, "runs")?;
     for id in &runs {
         let run = space.run(id)?;

@@ -69,6 +69,30 @@ The publisher starts after all affected checks pass and AnyDock confirms that th
 
 Receipts under `.anydock/dependency-preflights/` show the checked paths, hashes, consumer outcomes, and observed publisher result. A pending result or a change detected after the publisher started requires inspection before retry. The impact command only reads.
 
+### Preview and recover a local file release
+
+Use AnyDock 0.3.0 or later for this release flow. Declare the built file in the provider surface and create a local destination directory under the catalog. The destination file must be new.
+
+```text
+anydock -C <catalog> dependencies release --artifact <built-file> --destination release/package.zip --confirm
+```
+
+In an interactive terminal, `--confirm` shows the exact plan and waits for your approval. After you confirm, AnyDock checks that the displayed inputs are still current before starting any checker. An interruption can be reconciled with the plan SHA-256 shown in the terminal.
+
+For a separate preview and approval, use the plan SHA-256 explicitly.
+
+```text
+anydock -C <catalog> dependencies plan --artifact <built-file> --destination release/package.zip
+anydock -C <catalog> dependencies release --artifact <built-file> --destination release/package.zip --plan <SHA256>
+anydock -C <catalog> dependencies recover <SHA256>
+```
+
+`plan` shows the resolved artifact path and its SHA-256, the exact destination, and the direct and downstream consumers with their checker paths. It runs no checks and writes nothing. AnyDock selects every declared interface for the artifact. Add `--surface` or `--changed` if the release affects additional interfaces.
+
+Once the release is authorized, pass the printed plan SHA-256 to `release`. It verifies the same plan before any checks, runs the configured checks, and publishes the exact file only after they pass. A changed plan needs a new preview. The destination must be catalog-relative and on the same filesystem as the catalog's `.anydock` directory.
+
+The journal under `.anydock/dependency-releases/` records the plan and check results. Rerun the same release command or use `recover` with its plan SHA-256. A prepared release can proceed while the checked inputs still match. If publication may already have happened, AnyDock verifies the destination bytes and records success without publishing again. A missing or different file at that point requires inspection. This recovery applies to AnyDock's local file publisher. A publisher run through `dependencies check -- <release-command>` keeps its own recovery procedure.
+
 ## Skills and agent roles
 
 Keep the authored definitions with your files. AnyDock setup adds discovery instructions to `AGENTS.md`. An agent that reads those instructions and can access the files can use the definitions directly.
@@ -136,6 +160,14 @@ already have a pending decision. The scan does not submit or approve work.
 
 On the next submitted cycle, a saved workflow's approved guidance is copied into the affected stages. Its previous runs keep their pinned material and review records. A one-off JSON definition can still be used with `begin --definition`.
 
+## Review work across projects
+
+Use `anydock queue --registered` from any directory to read the workspace roots already saved by your local AnyDock installer. For a one-time selection, run `anydock queue --project "<workspace-a>" --project "<workspace-b>"`. Each path must be the exact workspace root, including `.anydock-work` where applicable. Use `--install-root <directory>` with `--registered` for a separate local installation.
+
+The selected-project view includes current recurring work and standalone managed runs. It groups decisions and blockers by project, names the actual files, and shows the exact recorded review revision when available. If a draft has an unrecorded edit, open its file and use the printed `review` command to present the new revision. Use the usual review and execution authorization in the selected project. Add `--sources` to check saved source changes. The submit command for a ready packet is bound to the exact observed input revision. Add `--all` to see completed current work.
+
+Use `--markdown` for a report with local file links or `--json` for scripts. Send stdout to a file of your choice if you want to save it. The queue reads files on demand and leaves project state and notes intact. If a project or task cannot be read, the command still displays the other results and exits with code 1. JSON includes `partial: true` for that case. Plain `anydock queue` still reads the current workspace's recurring tasks.
+
 ## Refresh a completed run
 
 Ask the agent to update a completed run with your new files. It uses `anydock update <previous-run> <new-run> --input inbox/<new-file>=inputs/<declared-file>`. Pass `--inbox` instead when you have a complete set of files with the same names in inbox/. AnyDock copies forward verified output and approval when all declared inputs still match, including upstream results. It starts the first affected stage, shows what needs work, and keeps the previous run available. Any new approval applies to the new revision.
@@ -143,6 +175,20 @@ Ask the agent to update a completed run with your new files. It uses `anydock up
 For local automation, `anydock session` accepts one JSON request per line with a fresh random `id` and an `args` array of ordinary CLI arguments. The command output is followed by an ASCII record separator and a JSON response with that `id`, success status, and any error. Send the next request after receiving its predecessor's response. The run stays on disk across requests, including the usual locks and review gates. Close stdin to exit.
 
 If a source changes during a batch review, use `update <previous-run> <new-run> --pending` with the corrected input mapping. Matching recorded drafts carry forward with their existing approval status. After finishing the changed steps, use `review <new-run> --since <earlier-batch-token>` when the reviewer has already seen that earlier presentation. It shows changed draft content and identifies unchanged pending drafts. Approve only the current batch token. Add `--since <earlier-batch-token>` to the pending update to keep that comparison inside the new run. It stays available through more updates that retain the same token, including after the older folders are archived or the new run is moved in a verified bundle.
+
+## Recover a pending review in a fresh checkout
+
+Use a recovery pointer when another checkout should be able to find an exact pending review. In the original workspace, present the review, pack the run, and preview the pointer.
+
+```text
+anydock review <run>
+anydock pack <run> <bundle>
+anydock recovery pin <bundle>
+```
+
+The preview contains the run and bundle names, exact review revision, and SHA-256 of the bundle manifest. Add `--write` to create `anydock.recovery.json`. You can choose to track that one file in Git. Pick names you are comfortable sharing. The bundle, drafts, and approval history stay in the private local folders. Move an older pointer aside before writing one for a different review.
+
+In a fresh checkout, `anydock status` names the missing bundle and pending revision. Put the intact bundle directory under the indicated `bundles/` path and run `anydock recovery restore`. For a bundle stored elsewhere, run `anydock recovery restore --from "<local-bundle-directory>"`. AnyDock uses the pointer you trust to verify the manifest, every required file, and the exact pending review before installing the run. Use `anydock review <run>` to open the restored decision.
 
 ## Continue in another harness
 

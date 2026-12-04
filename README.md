@@ -56,6 +56,9 @@ It runs `anydock setup --projects` once. Existing projects get their own workspa
 - **Take a run to another machine.** Pack its brief, declared files, archived drafts, and review history into a verified bundle. Import it into another workspace and continue there. [Move a run](USAGE.md#managed-runs)
 - **Keep the lessons you paid for.** Save a correction you want future agents to follow as editable workflow guidance. Project rules, skills, and roles are readable files the next agent can use. [Save a correction](USAGE.md#make-the-next-run-better) · [Skills and agent roles](USAGE.md#skills-and-agent-roles)
 
+
+**See what needs you across projects.** The local review queue shows each pending decision with its file and revision. Keep an optional verified recovery pointer when a fresh copy needs to find a saved run bundle and restore the exact review. [Cross-project queue](USAGE.md#review-work-across-projects) · [Recover a pending review](USAGE.md#recover-a-pending-review-in-a-fresh-checkout)
+
 A new workspace starts empty. Run files stay local and are ignored by Git by default.
 
 ## One install for your projects
@@ -67,6 +70,8 @@ The Rust CLI gives you a native executable for file validation, atomic state upd
 ## Check who depends on your change
 
 Opt in to a local dependency catalog. When you change an interface, AnyDock names its direct and downstream consumers and can run their compatibility checks before starting your release command. Each check run leaves a local receipt with the file hashes and results. [Set up a dependency preflight](USAGE.md#cross-project-dependency-preflight)
+
+AnyDock can preview a local release file and ask for your approval in one terminal command. See its SHA-256, destination, and affected consumers before checks run. If AnyDock stops after publishing the file, a retry verifies the destination and finishes recording the result. [Preview and recover a local release](USAGE.md#preview-and-recover-a-local-file-release)
 
 ## Where it fits
 

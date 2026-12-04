@@ -1,4 +1,5 @@
 use crate::{
+    handoff,
     storage::{Hashes, LockedRun, State, copy_exact, hash, live_hash, lock_file, sync_dir},
     workspace::{BRIEF, Plan, Workspace, directory, file, names, slug},
 };
@@ -80,37 +81,87 @@ pub fn pack(
     Ok(())
 }
 
-pub fn unpack(space: &Workspace, bundle: &str, run: &str) -> Result<()> {
-    let source = bundle_path(space, bundle)?;
-    let manifest: Manifest = serde_json::from_slice(&fs::read(file(&source, "manifest.json")?)?)
-        .context("read bundle manifest")?;
-    ensure!(manifest.version == 1, "unsupported bundle version");
-    slug(&manifest.run)?;
-    let contents = directory(&source, "files")?;
-    let destination = space.run(run)?;
-    let scratch = scratch(space)?;
-    // Serialize identity checks and installation across simultaneous imports.
-    let _lock = lock_file(&file(&scratch, "bundle-import.lock")?, "bundle imports")?;
-    ensure!(!destination.try_exists()?, "run {run} already exists");
-    for existing in names(&space.root, "runs")? {
-        if let Some(state) = LockedRun::inspect(&space.run(&existing)?)? {
+pub struct Bundle {
+    contents: PathBuf,
+    manifest: Manifest,
+    pub manifest_sha256: String,
+}
+
+impl Bundle {
+    pub fn open(path: &Path, pinned_digest: Option<&str>) -> Result<Self> {
+        let root = path.canonicalize().with_context(|| {
+            format!("open bundle at {}", crate::workspace::display_native(path))
+        })?;
+        let bytes = fs::read(file(&root, "manifest.json")?).context("read bundle manifest")?;
+        let manifest_sha256 = hash(&bytes);
+        if let Some(expected) = pinned_digest {
             ensure!(
-                state.identity.as_deref() != Some(&manifest.identity),
-                "bundle identity is already installed as run {existing}"
+                manifest_sha256 == expected,
+                "bundle manifest SHA-256 mismatch: expected {expected}, found {manifest_sha256}"
             );
         }
+        let manifest: Manifest = serde_json::from_slice(&bytes).context("parse bundle manifest")?;
+        ensure!(manifest.version == 1, "unsupported bundle version");
+        slug(&manifest.run)?;
+        let contents = directory(&root, "files")?;
+        Ok(Self {
+            contents,
+            manifest,
+            manifest_sha256,
+        })
     }
 
-    let staged = tempfile::tempdir_in(scratch)?;
-    copy_files(&contents, staged.path(), &manifest.files)?;
-    verify(staged.path(), &manifest)?;
-    fs::create_dir_all(destination.parent().context("missing runs collection")?)?;
-    publish(staged.path(), &destination)?;
-    println!(
-        "Installed bundle {bundle} as {run}. Run {} handoff {run}.",
-        crate::workspace::invocation(&space.root)
-    );
-    Ok(())
+    pub fn run(&self) -> &str {
+        &self.manifest.run
+    }
+
+    pub fn verified_review(&self) -> Result<String> {
+        verify(&self.contents, &self.manifest)?;
+        pending_revision(&self.contents, self.run())
+    }
+
+    pub fn install(&self, space: &Workspace, run: &str, revision: Option<&str>) -> Result<()> {
+        if let Some(expected) = revision {
+            ensure!(
+                self.verified_review()? == expected,
+                "bundle review revision does not match the recovery pointer"
+            );
+        }
+        let destination = space.run(run)?;
+        let scratch = scratch(space)?;
+        // Serialize identity checks and installation across simultaneous imports.
+        let _lock = lock_file(&file(&scratch, "bundle-import.lock")?, "bundle imports")?;
+        ensure!(!destination.try_exists()?, "run {run} already exists");
+        for existing in names(&space.root, "runs")? {
+            if let Some(state) = LockedRun::inspect(&space.run(&existing)?)? {
+                ensure!(
+                    state.identity.as_deref() != Some(&self.manifest.identity),
+                    "bundle identity is already installed as run {existing}"
+                );
+            }
+        }
+
+        let staged = tempfile::tempdir_in(scratch)?;
+        copy_files(&self.contents, staged.path(), &self.manifest.files)?;
+        verify(staged.path(), &self.manifest)?;
+        if let Some(expected) = revision {
+            ensure!(
+                pending_revision(staged.path(), run)? == expected,
+                "staged review revision does not match the recovery pointer"
+            );
+        }
+        fs::create_dir_all(destination.parent().context("missing runs collection")?)?;
+        publish(staged.path(), &destination)
+    }
+}
+
+fn pending_revision(path: &Path, id: &str) -> Result<String> {
+    handoff::collect(path, id)?
+        .pending_revision()
+        .map(str::to_owned)
+        .context(
+            "bundle has no current recorded review; present the pending revision and pack it again",
+        )
 }
 
 fn scratch(space: &Workspace) -> Result<PathBuf> {
@@ -119,7 +170,7 @@ fn scratch(space: &Workspace) -> Result<PathBuf> {
     Ok(scratch)
 }
 
-fn bundle_path(space: &Workspace, name: &str) -> Result<PathBuf> {
+pub fn bundle_path(space: &Workspace, name: &str) -> Result<PathBuf> {
     slug(name)?;
     directory(&space.root, &format!("bundles/{name}"))
 }

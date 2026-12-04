@@ -241,6 +241,22 @@ fn installation_switch_and_rollback_preserve_the_workspace_and_launcher() {
     assert!(good(launch(&["handoff", "reviewed"])).contains(token));
 
     let initial_selection = fs::read(&selection).unwrap();
+    let installed_queue = good(launch(&["queue", "--registered", "--json"]));
+    let registered: Value = serde_json::from_str(&installed_queue).unwrap();
+    assert_eq!(registered["projects"][0]["tasks"][0]["revision"], token);
+    let source_queue = good(
+        space
+            .command(&["queue", "--registered", "--json", "--install-root"])
+            .arg(&installed)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&source_queue).unwrap(),
+        registered
+    );
+    assert_eq!(fs::read(&selection).unwrap(), initial_selection);
+
     let mut bad_epoch: Value = serde_json::from_slice(&initial_selection).unwrap();
     bad_epoch["active"]["data_epoch"] = json!(2);
     let incompatible = serde_json::to_vec(&bad_epoch).unwrap();
@@ -1746,6 +1762,181 @@ fn verified_bundle_preserves_revisions_and_rejects_bad_content_and_duplicate_ide
         revision(&second),
     ]);
     assert!(destination.ok(&["next", "new-run"]).contains("02-finish"));
+}
+
+#[test]
+fn recovery_pointer_finds_and_restores_the_recorded_review() {
+    let source = Space::new();
+    source.brief("desk");
+    let first = source.stage("desk", "01-source", &[], Some("Accept the source?"));
+    let second = source.stage(
+        "desk",
+        "02-draft",
+        &[&first],
+        Some("Accept the exact draft?"),
+    );
+    source.ok(&["start", "desk"]);
+    source.ok(&["next", "desk"]);
+    source.write(&format!("runs/desk/{first}"), "Previous approved source.");
+    let approved = source.ok(&["complete", "desk", "01-source", "--attempt", "1"]);
+    source.ok(&[
+        "approve",
+        "desk",
+        "01-source",
+        "--revision",
+        revision(&approved),
+    ]);
+    source.ok(&["next", "desk"]);
+    source.write(&format!("runs/desk/{second}"), "Pinned draft.");
+    let pending = source.ok(&["complete", "desk", "02-draft", "--attempt", "2"]);
+    let review = revision(&pending);
+    source.ok(&["pack", "desk", "exact"]);
+    let manifest = fs::read(source.path("bundles/exact/manifest.json")).unwrap();
+    let manifest_sha = format!("{:x}", Sha256::digest(&manifest));
+    let packed_state = fs::read(source.path("bundles/exact/files/.anydock/state.json")).unwrap();
+    let source_state = source.state("desk");
+    let preview = source.ok(&["recovery", "pin", "exact"]);
+    let previewed: Value = serde_json::from_str(&preview).unwrap();
+    assert_eq!(
+        previewed,
+        json!({"version":1,"bundle":"exact","run":"desk","revision":review,"manifest_sha256":manifest_sha})
+    );
+    assert!(!source.path("anydock.recovery.json").exists());
+    source.ok(&["recovery", "pin", "exact", "--write"]);
+    let pointer = fs::read(source.path("anydock.recovery.json")).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&pointer).unwrap(),
+        previewed
+    );
+    source.ok(&["recovery", "pin", "exact", "--write"]);
+    assert_eq!(
+        fs::read(source.path("anydock.recovery.json")).unwrap(),
+        pointer
+    );
+
+    source.write(&format!("runs/desk/{second}"), "Different valid draft.");
+    source.ok(&["pack", "desk", "unrecorded"]);
+    source.fails(
+        &["recovery", "pin", "unrecorded"],
+        "no current recorded review",
+    );
+    let newer = source.ok(&["review", "desk"]);
+    assert_ne!(revision(&newer), review);
+    source.ok(&["pack", "desk", "wrong"]);
+    source.fails(
+        &["recovery", "pin", "wrong", "--write"],
+        "already points to a different review",
+    );
+    assert_eq!(
+        fs::read(source.path("anydock.recovery.json")).unwrap(),
+        pointer
+    );
+
+    let clone = Space::new();
+    clone.write("anydock.recovery.json", &pointer);
+    for args in [
+        &["status"][..],
+        &["status", "desk"][..],
+        &["recovery", "status"][..],
+    ] {
+        let waiting = clone.ok(args);
+        assert!(waiting.contains("Bundle required to continue"));
+        assert!(waiting.contains(review) && waiting.contains(&manifest_sha));
+        assert!(waiting.contains("bundles/exact/") && !waiting.contains("idle"));
+    }
+    clone.ok(&["check"]);
+    assert!(!clone.path(".anydock").exists());
+    assert!(!clone.path("runs").exists());
+
+    // The substitute was packed from the same run identity under another draft.
+    // Put it under the exact filename named by the pointer.
+    let bundle = clone.path("bundles/exact");
+    copy_bundle(&source.path("bundles/wrong"), &bundle);
+    assert!(
+        clone
+            .ok(&["status"])
+            .contains("bundle manifest SHA-256 mismatch")
+    );
+    clone.fails(&["recovery", "restore"], "bundle manifest SHA-256 mismatch");
+    clone.fails(
+        &["unpack", "exact", "desk"],
+        "bundle manifest SHA-256 mismatch",
+    );
+    assert!(!clone.path(".anydock").exists() && !clone.path("runs").exists());
+
+    copy_bundle(&source.path("bundles/exact"), &bundle);
+    clone.write(
+        &format!("bundles/exact/files/{second}"),
+        "A corrupted member.",
+    );
+    clone.fails(&["recovery", "restore"], "bundle files do not match");
+    assert!(!clone.path(".anydock").exists() && !clone.path("runs").exists());
+    clone.write(&format!("bundles/exact/files/{second}"), "Pinned draft.");
+    assert!(clone.ok(&["status"]).contains("Matching manifest found"));
+    clone.ok(&["recovery", "restore"]);
+    assert_eq!(
+        fs::read(clone.path("runs/desk/.anydock/state.json")).unwrap(),
+        packed_state
+    );
+    assert_eq!(clone.state("desk"), source_state);
+    assert_eq!(revision(&clone.ok(&["review", "desk"])), review);
+    assert!(
+        clone
+            .ok(&["review", "desk"])
+            .contains("Accept the exact draft?")
+    );
+    assert!(!clone.ok(&["status"]).contains("Bundle required"));
+    clone.fails(&["next", "desk"], "awaits human review");
+    clone.fails(&["recovery", "restore"], "already exists");
+    assert_eq!(
+        fs::read(clone.path("anydock.recovery.json")).unwrap(),
+        pointer
+    );
+}
+
+#[test]
+fn recovery_pointer_preserves_an_exact_batch_from_an_explicit_directory() {
+    let from = Space::new();
+    from.brief("batch");
+    let first = from.stage("batch", "01-one", &[], Some("Accept one?"));
+    let second = from.stage("batch", "02-two", &[], Some("Accept two?"));
+    from.ok(&["start", "batch"]);
+    from.ok(&["batch-review", "batch"]);
+    from.ok(&["next", "batch"]);
+    from.write(&format!("runs/batch/{first}"), "First batch member.");
+    from.ok(&["complete", "batch", "01-one", "--attempt", "1"]);
+    from.ok(&["pack", "batch", "early"]);
+    from.fails(&["recovery", "pin", "early"], "no current recorded review");
+    from.ok(&["next", "batch"]);
+    from.write(&format!("runs/batch/{second}"), "Second batch member.");
+    from.ok(&["complete", "batch", "02-two", "--attempt", "2"]);
+    let revision = batch_revision(&from.ok(&["review", "batch"]));
+    from.ok(&["pack", "batch", "batch-bundle"]);
+    from.ok(&["recovery", "pin", "batch-bundle", "--write"]);
+
+    let to = Space::new();
+    let original = fs::read(from.path("anydock.recovery.json")).unwrap();
+    let mut altered: Value = serde_json::from_slice(&original).unwrap();
+    altered["revision"] = json!("a".repeat(64));
+    to.write(
+        "anydock.recovery.json",
+        serde_json::to_vec(&altered).unwrap(),
+    );
+    let restore = || {
+        let mut command = to.command(&["recovery", "restore", "--from"]);
+        command.arg(from.path("bundles/batch-bundle"));
+        command
+    };
+    let mismatch = restore().output().unwrap();
+    assert!(!mismatch.status.success());
+    assert!(
+        String::from_utf8_lossy(&mismatch.stderr).contains("bundle review revision does not match")
+    );
+    assert!(!to.path(".anydock").exists() && !to.path("runs").exists());
+    to.write("anydock.recovery.json", original);
+    good(restore().output().unwrap());
+    assert_eq!(batch_revision(&to.ok(&["review", "batch"])), revision);
+    assert!(!to.path("bundles").exists());
 }
 
 fn confirmation(preview: &str) -> &str {
@@ -3357,6 +3548,20 @@ fn queue_reports_current_review_files_and_isolates_unavailable_tasks() {
     assert_eq!(tasks[1]["state"], "unavailable");
     assert_eq!(space.state("desk-0001"), before);
 
+    let partial = space
+        .command(&["queue", "--project", ".", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(partial.status.code(), Some(1));
+    let portfolio: Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(portfolio["partial"], true);
+    let tasks = portfolio["projects"][0]["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["run"], "desk-0001");
+    assert_eq!(tasks[1]["state"], "unavailable");
+    assert!(tasks[0].get("revision").is_none());
+    assert_eq!(space.state("desk-0001"), before);
+
     space.write("runs/desk-0001/inputs/data.txt", "changed again");
     let stale = space.ok(&["queue"]);
     assert!(stale.contains("desk | stale") && stale.contains("file changed: inputs/data.txt"));
@@ -3373,6 +3578,104 @@ fn queue_reports_current_review_files_and_isolates_unavailable_tasks() {
             && policy.contains("Approve the new policy?")
     );
     assert_eq!(space.state("desk-0001"), before);
+}
+
+#[test]
+fn cross_project_queue_lists_exact_reviews_without_writing_state() {
+    let left = Space::new();
+    let right = Space::new();
+    let put_at_review = |space: &Space, answer: &str| {
+        space.ok(&[
+            "run",
+            "reviewed",
+            "--brief",
+            "Authorized fixture",
+            "--work",
+            "Draft the note.",
+            "--output",
+            "handoff.md",
+            "--review",
+            "Accept [this] draft?",
+        ]);
+        space.write("runs/reviewed/stages/01-work/outputs/handoff.md", answer);
+        let completed = space.ok(&["complete", "reviewed", "01-work", "--attempt", "1"]);
+        revision(&completed).to_owned()
+    };
+    let left_revision = put_at_review(&left, "The left draft.");
+    let right_revision = put_at_review(&right, "The right draft.");
+    assert_ne!(left_revision, right_revision);
+    assert!(left.ok(&["queue", "--json"]).contains("\"tasks\": []"));
+    left.write("notes.md", "Keep my notes.\n");
+    let bytes = |space: &Space| fs::read(space.path("runs/reviewed/.anydock/state.json")).unwrap();
+    let before = [bytes(&left), bytes(&right)];
+
+    let parent = tempfile::tempdir().unwrap();
+    let side = parent.path().join("North #1").join(".anydock-work");
+    fs::create_dir_all(&side).unwrap();
+    fs::write(side.join("anydock.version"), "1\n").unwrap();
+    let query = |format: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_anydock"));
+        command
+            .current_dir(parent.path())
+            .args(["queue", format, "--project"])
+            .arg(left.0.path())
+            .arg("--project")
+            .arg(right.0.path())
+            .arg("--project")
+            .arg(left.0.path())
+            .arg("--project")
+            .arg("North #1/.anydock-work");
+        command
+    };
+    let view: Value = serde_json::from_str(&good(query("--json").output().unwrap())).unwrap();
+    let projects = view["projects"].as_array().unwrap();
+    assert_eq!(projects.len(), 3);
+    assert_eq!(projects[0]["tasks"][0]["revision"], left_revision);
+    assert_eq!(projects[1]["tasks"][0]["revision"], right_revision);
+    assert_eq!(projects[2]["tasks"], json!([]));
+    assert_eq!(view["partial"], false);
+    let markdown = good(query("--markdown").output().unwrap());
+    assert!(markdown.contains("# AnyDock review queue"));
+    assert_eq!(markdown.matches("](file:///").count(), 2);
+    assert!(markdown.contains("Accept \\[this\\] draft?"));
+    assert!(markdown.contains(&left_revision) && markdown.contains(&right_revision));
+
+    let unavailable = query("--json")
+        .args(["--project", "North #1", "--project", "missing"])
+        .output()
+        .unwrap();
+    assert_eq!(unavailable.status.code(), Some(1));
+    let partial: Value = serde_json::from_slice(&unavailable.stdout).unwrap();
+    assert_eq!(partial["partial"], true);
+    assert_eq!(
+        partial["projects"][0]["tasks"][0]["revision"],
+        left_revision
+    );
+    assert_eq!(
+        partial["projects"][1]["tasks"][0]["revision"],
+        right_revision
+    );
+    assert!(
+        partial["projects"][3]["error"]
+            .as_str()
+            .unwrap()
+            .contains("exact workspace root")
+    );
+    assert!(partial["projects"][4]["error"].is_string());
+
+    left.write(
+        "runs/reviewed/stages/01-work/outputs/handoff.md",
+        "Edited draft for left.",
+    );
+    let edited = good(query("--json").output().unwrap());
+    assert!(!edited.contains(&left_revision));
+    assert!(edited.contains(&right_revision) && edited.contains("live edit is unrecorded"));
+    assert_eq!([bytes(&left), bytes(&right)], before);
+    assert_eq!(
+        fs::read_to_string(left.path("notes.md")).unwrap(),
+        "Keep my notes.\n"
+    );
+    assert_eq!(fs::read_dir(&side).unwrap().count(), 1);
 }
 
 #[cfg(windows)]
@@ -3824,6 +4127,24 @@ fn recurring_source_is_snapshotted_and_recovers_without_inbox_copies() {
     assert!(ready.contains("desk | source changed | desk-0000"));
     assert!(ready.contains("Changed in saved source: data.txt"));
     assert!(ready.contains("Next: anydock refresh desk --submit"));
+    let portfolio: Value =
+        serde_json::from_str(&space.ok(&["queue", "--project", ".", "--sources", "--json"]))
+            .unwrap();
+    let task = &portfolio["projects"][0]["tasks"][0];
+    let packet = task["source_revision"].as_str().unwrap();
+    assert_eq!(packet.len(), 64);
+    assert!(
+        task["next"]
+            .as_str()
+            .unwrap()
+            .ends_with(&format!("--source-revision {packet}"))
+    );
+    fs::write(&data, "Unseen third packet").unwrap();
+    space.fails(
+        &["refresh", "desk", "--submit", "--source-revision", packet],
+        "the observed source revision is no longer current",
+    );
+    fs::write(&data, "Second packet").unwrap();
     assert!(!space.path("runs/desk-0001").exists());
     assert_eq!(
         fs::read(space.path("runs/desk-0000/.anydock/state.json")).unwrap(),

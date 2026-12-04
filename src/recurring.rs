@@ -11,6 +11,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -507,7 +508,7 @@ pub fn run(space: &Workspace, request: Request<'_>) -> Result<()> {
         if let Some(revision) = source_revision {
             ensure!(
                 revision == packet_revision(name, &head.identity, &submitted)?,
-                "the observed source revision is no longer current for {name}; regenerate the daily brief before submitting"
+                "the observed source revision is no longer current for {name}; check the saved sources again before submitting"
             );
         }
         if head.submitted == submitted {
@@ -579,6 +580,26 @@ pub fn with_current<T>(
 
 pub fn tracked_names(space: &Workspace) -> Result<Vec<String>> {
     names(&space.root, RECORDS)
+}
+
+pub fn note_superseded(space: &Workspace, state: &State, runs: &mut BTreeSet<String>) {
+    let mut next = state
+        .update
+        .as_ref()
+        .map(|update| (update.from.clone(), update.identity.clone()));
+    while let Some((run, identity)) = next {
+        if runs.contains(&run) {
+            break;
+        }
+        let Ok(Some(prior)) = space.run(&run).and_then(|path| LockedRun::inspect(&path)) else {
+            break;
+        };
+        if prior.identity.as_deref() != Some(&identity) {
+            break;
+        }
+        runs.insert(run);
+        next = prior.update.map(|update| (update.from, update.identity));
+    }
 }
 
 pub struct Current {

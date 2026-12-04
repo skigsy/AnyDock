@@ -31,6 +31,18 @@ pub struct Handoff {
     policy_blocked: bool,
 }
 
+impl Handoff {
+    pub fn pending_revision(&self) -> Option<&str> {
+        let current = self
+            .current
+            .as_ref()
+            .filter(|stage| stage.state == Phase::Review.label())?;
+        self.batch_revision
+            .as_deref()
+            .or(current.review_revision.as_deref())
+    }
+}
+
 #[derive(Serialize)]
 struct Update {
     from: String,

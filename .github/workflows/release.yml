@@ -118,8 +118,8 @@ jobs:
       - name: Assemble exact release assets
         shell: bash
         run: node tools/assemble-release.mjs "$RELEASE_TAG" "$RUNNER_TEMP/packages" "$RUNNER_TEMP/release"
-      - name: Publish tagged assets
+      - name: Stage tagged assets for verification
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/release/* --verify-tag --title "AnyDock $RELEASE_TAG" --generate-notes
+        run: gh release create "$RELEASE_TAG" "$RUNNER_TEMP"/release/* --verify-tag --draft --title "AnyDock $RELEASE_TAG" --notes "See the release notes after asset verification."

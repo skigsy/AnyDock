@@ -23,6 +23,11 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.ref }}
+      - name: Verify checked commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.ref || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - run: cargo +stable fmt --check
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
@@ -39,5 +44,10 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.ref }}
+      - name: Verify checked commit
+        shell: bash
+        env:
+          EXPECTED_SHA: ${{ inputs.ref || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
       - run: rustup toolchain install 1.89.0 --profile minimal
       - run: cargo +1.89.0 test --locked

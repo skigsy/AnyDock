@@ -30,7 +30,7 @@ Follow the user's approval requirements and existing review gates. Routine bookk
 
 - At a gate, use `review <run>`. Show the editable files, the decision, the exact current revision, and what it gates. Open the full files when a preview is incomplete. Record approval or rejection only on explicit authorization for that revision. Show the prior and proposed decisions for a review-policy change and wait for exact authorization. An edit reopens review where required.
 - For recurring work, use `queue --sources` or the optional daily brief to inspect changes. Only submit the packet the user authorizes. Group independent deliverables into separate stages so unchanged approvals carry forward. Promote a correction into a saved workflow only after the user explicitly authorizes the proposed guidance. Read USAGE.md for command details when needed.
-- If the owner has configured a dependency catalog for the interface you are changing, use `dependencies impact` to name the affected consumers. Run the authorized release command through `dependencies check` against the exact candidate. Keep the existing publication authorization and human review gates.
+- If the owner has configured a dependency catalog, use `dependencies plan` to show the exact artifact, destination, and affected consumers for a local file release. After publication is authorized for that preview, use `dependencies release --plan <SHA256>` with the same artifact and destination. After an interruption, use `dependencies recover <SHA256>` for the recorded plan. For an external publisher command, use `dependencies impact` and run the authorized command through `dependencies check` against the exact candidate. Follow existing human review gates.
 
 ## Agent-only operation
 

@@ -20,10 +20,12 @@ use std::{
 
 const POLICY: &str = ".anydock/dependencies.json";
 
+mod release;
+
 #[derive(Args)]
 pub struct Selection {
     /// A changed interface ID. Repeat for multiple interfaces.
-    #[arg(long, required_unless_present = "changed")]
+    #[arg(long)]
     surface: Vec<String>,
     /// An exact declared interface file, relative to the catalog or absolute.
     #[arg(long)]
@@ -44,6 +46,28 @@ pub enum Action {
         /// Explicit release command and arguments after --.
         #[arg(last = true, value_name = "RELEASE_COMMAND")]
         publish: Vec<OsString>,
+    },
+    /// Preview an exact local file and affected consumers without running checks.
+    Plan {
+        #[command(flatten)]
+        request: release::Request,
+    },
+    /// Run compatibility checks for a preview and publish a new local file.
+    Release {
+        #[command(flatten)]
+        request: release::Request,
+        /// SHA-256 printed by dependencies plan.
+        #[arg(long, value_name = "SHA256", required_unless_present = "confirm")]
+        plan: Option<String>,
+        /// Show the exact plan and ask for approval in this terminal.
+        #[arg(long, conflicts_with = "plan")]
+        confirm: bool,
+    },
+    /// Reconcile or resume a recorded local release.
+    Recover {
+        /// SHA-256 printed by dependencies plan.
+        #[arg(value_name = "SHA256")]
+        plan: String,
     },
     #[cfg(windows)]
     #[command(hide = true)]
@@ -105,10 +129,10 @@ struct Relationship {
 type Snapshot = BTreeMap<PathBuf, String>;
 type Bindings = BTreeMap<PathBuf, PathBuf>;
 
-#[derive(Serialize)]
-struct ResultEntry<'a> {
-    surface: &'a str,
-    consumer: &'a str,
+#[derive(Serialize, Deserialize)]
+struct ResultEntry {
+    surface: String,
+    consumer: String,
     outcome: String,
 }
 
@@ -118,7 +142,7 @@ struct Receipt<'a> {
     selected: &'a BTreeSet<String>,
     files: Option<Snapshot>,
     bindings: Bindings,
-    checks: Vec<ResultEntry<'a>>,
+    checks: Vec<ResultEntry>,
     outcome: String,
 }
 
@@ -131,36 +155,30 @@ pub fn run(start: &Path, action: Action) -> Result<()> {
     let catalog = start.canonicalize()?;
     let mut bindings = Bindings::new();
     bind(&mut bindings, std::path::absolute(start)?, catalog.clone())?;
-    let policy = file(&catalog, POLICY)?;
-    ensure!(
-        policy.is_file(),
-        "dependency checks are disabled here; create {} to opt in",
-        display_native(&policy)
-    );
     let (selection, publish) = match action {
         Action::Impact { selection } => (selection, None),
         Action::Check { selection, publish } => (selection, Some(publish)),
+        Action::Plan { request } => return release::preview(&catalog, bindings, request),
+        Action::Release { request, plan, .. } => {
+            return match plan {
+                Some(id) => release::publish(&catalog, bindings, request, &id),
+                None => release::confirm(&catalog, bindings, request),
+            };
+        }
+        Action::Recover { plan } => return release::recover(&catalog, &plan),
         #[cfg(windows)]
         Action::CheckWorker { .. } => unreachable!("handled before opening a catalog"),
     };
+    ensure!(
+        !selection.surface.is_empty() || !selection.changed.is_empty(),
+        "choose at least one --surface or --changed file"
+    );
+    let path = enabled_policy(&catalog)?;
     let _lock = publish
         .as_ref()
-        .map(|_| {
-            lock_file(
-                &file(&catalog, ".anydock/dependency-preflight.lock")?,
-                "dependency preflight",
-            )
-        })
+        .map(|_| preflight_lock(&catalog))
         .transpose()?;
-    let mut tracked = Snapshot::new();
-    let policy: Policy = load(&policy, &mut tracked)?;
-    let inventory = policy
-        .inventory
-        .as_ref()
-        .map(|path| load(&file(&catalog, path)?, &mut tracked))
-        .transpose()?
-        .unwrap_or_default();
-    policy.validate(&inventory)?;
+    let (policy, inventory, tracked) = read_policy(&catalog, &path)?;
     let selected = policy.select(&catalog, selection, &mut bindings)?;
     let affected = policy.affected(&selected);
 
@@ -259,6 +277,36 @@ pub fn run(start: &Path, action: Action) -> Result<()> {
         verdict?;
     }
     Ok(())
+}
+
+fn enabled_policy(catalog: &Path) -> Result<PathBuf> {
+    let policy = file(catalog, POLICY)?;
+    ensure!(
+        policy.is_file(),
+        "dependency checks are disabled here; create {} to opt in",
+        display_native(&policy)
+    );
+    Ok(policy)
+}
+
+fn preflight_lock(catalog: &Path) -> Result<File> {
+    lock_file(
+        &file(catalog, ".anydock/dependency-preflight.lock")?,
+        "dependency preflight",
+    )
+}
+
+fn read_policy(catalog: &Path, path: &Path) -> Result<(Policy, Inventory, Snapshot)> {
+    let mut tracked = Snapshot::new();
+    let policy: Policy = load(path, &mut tracked)?;
+    let inventory = policy
+        .inventory
+        .as_ref()
+        .map(|path| load(&file(catalog, path)?, &mut tracked))
+        .transpose()?
+        .unwrap_or_default();
+    policy.validate(&inventory)?;
+    Ok((policy, inventory, tracked))
 }
 
 impl Policy {
@@ -415,32 +463,45 @@ impl Policy {
     }
 }
 
-fn evaluate<'a>(
+#[derive(Clone, Serialize, Deserialize)]
+struct CheckTarget {
+    surface: String,
+    consumer: String,
+    root: PathBuf,
+    checker: PathBuf,
+}
+
+struct PreparedCheck {
+    target: CheckTarget,
+    command: Command,
+    timeout: u64,
+}
+
+fn prepare_checks(
     catalog: &Path,
     policy: &Policy,
-    affected: &BTreeMap<(&'a str, &'a str), &'a Check>,
-    tracked: &Snapshot,
-    receipt: &mut Receipt<'a>,
-) -> Result<()> {
-    let mut snapshot = tracked.clone();
+    affected: &BTreeMap<(&str, &str), &Check>,
+    snapshot: &mut Snapshot,
+    bindings: &mut Bindings,
+) -> Result<Vec<PreparedCheck>> {
     let mut commands = Vec::new();
     for ((name, consumer), check) in affected {
         let surface = &policy.surfaces[*name];
-        let provider = policy.project(catalog, &surface.provider, &mut receipt.bindings)?;
-        let consumer_root = policy.project(catalog, consumer, &mut receipt.bindings)?;
+        let provider = policy.project(catalog, &surface.provider, bindings)?;
+        let consumer_root = policy.project(catalog, consumer, bindings)?;
         for (root, files) in [(&provider, &surface.files), (&consumer_root, &check.files)] {
             for relative in files {
                 let path = file(root, relative)?;
-                record(&mut snapshot, path)?;
+                record(snapshot, path)?;
             }
         }
         let program = resolve_program(
             catalog,
             &consumer_root,
             OsStr::new(&check.command[0]),
-            &mut receipt.bindings,
+            bindings,
         )?;
-        let hash = record(&mut snapshot, program.resolved.clone())?;
+        let hash = record(snapshot, program.resolved.clone())?;
         if let Some(expected) = &check.command_sha256 {
             ensure!(
                 &hash == expected,
@@ -455,27 +516,47 @@ fn evaluate<'a>(
             .env("ANYDOCK_INTERFACE", name)
             .env("ANYDOCK_PROVIDER_ROOT", command_path(&provider).as_os_str())
             .env("ANYDOCK_CATALOG_ROOT", command_path(catalog).as_os_str());
-        commands.push((
-            name,
-            consumer,
+        commands.push(PreparedCheck {
+            target: CheckTarget {
+                surface: (*name).to_owned(),
+                consumer: (*consumer).to_owned(),
+                root: consumer_root,
+                checker: program.resolved,
+            },
             command,
-            check.timeout_seconds.unwrap_or(120),
-        ));
+            timeout: check.timeout_seconds.unwrap_or(120),
+        });
     }
-    receipt.files = Some(snapshot);
-    let snapshot = receipt.files.as_ref().context("missing check snapshot")?;
+    Ok(commands)
+}
+
+fn execute_checks(
+    commands: Vec<PreparedCheck>,
+    snapshot: &Snapshot,
+    bindings: &Bindings,
+    results: &mut Vec<ResultEntry>,
+) -> Result<()> {
     let mut failures = Vec::new();
-    for (surface, consumer, mut command, timeout) in commands {
-        verify(snapshot, &receipt.bindings)?;
+    for PreparedCheck {
+        target,
+        mut command,
+        timeout,
+    } in commands
+    {
+        let CheckTarget {
+            surface, consumer, ..
+        } = target;
+        verify(snapshot, bindings)
+            .context("checked inputs changed before compatibility check; preview again")?;
         println!("Checking {consumer} against {surface}");
         io::stdout().flush()?;
         let result = run_check(&mut command, Duration::from_secs(timeout)).and_then(|status| {
             ensure!(status.success(), "check exited with {status}");
             Ok(())
         });
-        receipt.checks.push(ResultEntry {
-            surface,
-            consumer,
+        results.push(ResultEntry {
+            surface: surface.clone(),
+            consumer: consumer.clone(),
             outcome: match &result {
                 Ok(()) => "passed".into(),
                 Err(error) => format!("failed: {error:#}"),
@@ -487,9 +568,33 @@ fn evaluate<'a>(
             ));
         }
     }
-    verify(snapshot, &receipt.bindings)?;
+    verify(snapshot, bindings)?;
     ensure!(failures.is_empty(), "{}", failures.join("\n"));
     Ok(())
+}
+
+fn evaluate(
+    catalog: &Path,
+    policy: &Policy,
+    affected: &BTreeMap<(&str, &str), &Check>,
+    tracked: &Snapshot,
+    receipt: &mut Receipt<'_>,
+) -> Result<()> {
+    let mut snapshot = tracked.clone();
+    let commands = prepare_checks(
+        catalog,
+        policy,
+        affected,
+        &mut snapshot,
+        &mut receipt.bindings,
+    )?;
+    receipt.files = Some(snapshot);
+    execute_checks(
+        commands,
+        receipt.files.as_ref().context("missing check snapshot")?,
+        &receipt.bindings,
+        &mut receipt.checks,
+    )
 }
 
 fn label<'a>(inventory: &'a Inventory, id: &'a str) -> &'a str {

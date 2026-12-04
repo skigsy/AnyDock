@@ -6,6 +6,10 @@ use std::{
 };
 
 pub fn run_check(command: &mut Command, timeout: Duration) -> Result<ExitStatus> {
+    #[cfg(windows)]
+    if let Some(status) = direct::check(command, timeout)? {
+        return Ok(status);
+    }
     let (mut child, group) = start(command)?;
     let result = wait(&mut child, timeout);
     // A checker owns its child processes only for the duration of the check.
@@ -110,6 +114,9 @@ pub fn worker(command: &[std::ffi::OsString]) -> Result<()> {
 }
 
 #[cfg(windows)]
+mod direct;
+
+#[cfg(windows)]
 mod windows {
     use std::{io, os::windows::io::RawHandle, ptr};
     use windows_sys::Win32::{
@@ -152,6 +159,10 @@ mod windows {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
+        }
+
+        pub(super) fn handle(&self) -> HANDLE {
+            self.0
         }
     }
 

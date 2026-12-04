@@ -365,6 +365,25 @@ fn read_selection(control: &Path) -> Result<Option<Selection>> {
         .transpose()
 }
 
+pub fn registered_workspaces(override_root: Option<&Path>) -> Result<Vec<PathBuf>> {
+    let launcher = invocation_path()?;
+    let root = match override_root.or_else(|| launcher_root(&launcher)) {
+        Some(path) => path.to_owned(),
+        None => default_root()?,
+    };
+    let root = root
+        .canonicalize()
+        .with_context(|| format!("open AnyDock installation at {}", display_native(&root)))?;
+    let selection = read_selection(&directory(&root, CONTROL)?)?.context(
+        "no AnyDock release is selected; pass --project to inspect exact roots directly",
+    )?;
+    ensure!(
+        !selection.workspaces.is_empty(),
+        "no workspace roots registered; pass --project to inspect exact roots directly"
+    );
+    Ok(selection.workspaces)
+}
+
 fn publish(control: &Path, selection: &Selection) -> Result<()> {
     fault("before-installation-switch");
     let mut pending = tempfile::NamedTempFile::new_in(control)?;

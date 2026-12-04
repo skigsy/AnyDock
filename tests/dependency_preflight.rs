@@ -182,6 +182,357 @@ fn receipt(root: &Path) -> Value {
     value
 }
 
+const ARTIFACT: &str = "provider/contract.txt";
+const DESTINATION: &str = "release/contract.txt";
+
+fn release_fixture() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().unwrap();
+    environment(temp.path());
+    fs::create_dir(temp.path().join("release")).unwrap();
+    temp
+}
+
+fn release_command(root: &Path, id: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_anydock"));
+    command
+        .arg("-C")
+        .arg(root)
+        .args([
+            "dependencies",
+            "release",
+            "--artifact",
+            ARTIFACT,
+            "--destination",
+            DESTINATION,
+            "--plan",
+            id,
+        ])
+        .env("ANYDOCK_TEST_DEPENDENCY", "pass");
+    command
+}
+
+fn release_preview(root: &Path, destination: &str) -> Output {
+    call(
+        root,
+        "plan",
+        "fail",
+        &["--artifact", ARTIFACT, "--destination", destination],
+        false,
+    )
+}
+
+fn plan_id(preview: &str) -> &str {
+    preview
+        .lines()
+        .find_map(|line| line.strip_prefix("Plan SHA-256: "))
+        .unwrap()
+}
+
+#[test]
+fn interactive_release_rejects_a_pipe_without_starting_checks() {
+    let temp = release_fixture();
+    let root = temp.path();
+    failure(
+        call(
+            root,
+            "release",
+            "fail",
+            &[
+                "--artifact",
+                ARTIFACT,
+                "--destination",
+                DESTINATION,
+                "--confirm",
+            ],
+            false,
+        ),
+        "requires a human terminal confirmation",
+    );
+    assert!(!root.join("direct consumer/checked").exists());
+    assert!(!root.join(".anydock/dependency-releases").exists());
+    assert!(!root.join(DESTINATION).exists());
+}
+
+fn release_journal(root: &Path, id: &str) -> Value {
+    let path = root.join(format!(".anydock/dependency-releases/{id}.json"));
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn release_preview_names_exact_bytes_and_consumers_without_side_effects() {
+    let empty = tempfile::tempdir().unwrap();
+    failure(release_preview(empty.path(), DESTINATION), "disabled here");
+    assert!(!empty.path().join(".anydock").exists());
+
+    let temp = release_fixture();
+    let root = temp.path();
+    let preview = success(release_preview(root, DESTINATION));
+    let sha = format!("{:x}", Sha256::digest(b"supported\n"));
+    assert!(preview.contains(&format!("Artifact SHA-256: {sha}")));
+    assert!(preview.contains("direct: Project Direct (direct) depends on api"));
+    assert!(preview.contains("downstream: Project Later (later) depends on adapter"));
+    assert!(preview.contains("Check later against adapter"));
+    assert!(preview.contains("Destination ") && preview.contains("contract.txt"));
+    assert_eq!(preview, success(release_preview(root, DESTINATION)));
+    for path in [
+        ".anydock/dependency-preflight.lock",
+        ".anydock/dependency-releases",
+        "direct consumer/checked",
+        "downstream/checked",
+        DESTINATION,
+    ] {
+        assert!(
+            !root.join(path).exists(),
+            "unexpected side effect at {path}"
+        );
+    }
+}
+
+#[test]
+fn release_checks_reject_stale_plans_failures_and_input_changes() {
+    let temp = release_fixture();
+    let root = temp.path();
+    let preview = success(release_preview(root, DESTINATION));
+    let id = plan_id(&preview);
+    write(root, ARTIFACT, "different before checks\n");
+    failure(
+        release_command(root, id).output().unwrap(),
+        "preview it again",
+    );
+    assert!(!root.join("direct consumer/checked").exists());
+    write(root, ARTIFACT, "supported\n");
+    failure(
+        release_command(root, id)
+            .env("ANYDOCK_TEST_DEPENDENCY", "fail")
+            .output()
+            .unwrap(),
+        "incompatible",
+    );
+    failure(
+        release_command(root, id)
+            .env("ANYDOCK_TEST_DEPENDENCY", "change")
+            .output()
+            .unwrap(),
+        "changed during preflight",
+    );
+    assert!(!root.join(DESTINATION).exists());
+    assert!(!root.join(".anydock/dependency-releases").exists());
+}
+
+#[test]
+fn release_preview_contains_paths_and_requires_every_artifact_enrollment() {
+    let temp = release_fixture();
+    let root = temp.path();
+    let elsewhere = tempfile::tempdir().unwrap();
+    create_alias(&root.join("redirect"), elsewhere.path());
+    for dest in [
+        "../outside.txt",
+        ".anydock/overwrite.json",
+        "redirect/escape.txt",
+    ] {
+        assert!(
+            !release_preview(root, dest).status.success(),
+            "accepted {dest}"
+        );
+    }
+    assert!(!elsewhere.path().join("escape.txt").exists());
+    let mut policy = environment(root);
+    policy["surfaces"]["also-api"] = policy["surfaces"]["api"].clone();
+    write(root, POLICY, serde_json::to_vec(&policy).unwrap());
+    failure(
+        call(
+            root,
+            "plan",
+            "pass",
+            &[
+                "--surface",
+                "api",
+                "--artifact",
+                ARTIFACT,
+                "--destination",
+                DESTINATION,
+            ],
+            false,
+        ),
+        "also-api: no consumer check",
+    );
+    assert!(!root.join("direct consumer/checked").exists());
+    remove_alias(&root.join("redirect"));
+}
+
+#[test]
+fn release_refuses_an_occupied_destination_even_with_the_same_bytes() {
+    let temp = release_fixture();
+    let root = temp.path();
+    let preview = success(release_preview(root, DESTINATION));
+    write(root, DESTINATION, "supported\n");
+    failure(
+        release_command(root, plan_id(&preview)).output().unwrap(),
+        "already exists",
+    );
+    assert!(!root.join("direct consumer/checked").exists());
+    assert!(!root.join(".anydock/dependency-releases").exists());
+}
+
+#[test]
+fn concurrent_local_releases_result_in_one_publication() {
+    let temp = release_fixture();
+    let root = temp.path();
+    let preview = success(release_preview(root, DESTINATION));
+    let id = plan_id(&preview);
+    let spawn = || {
+        release_command(root, id)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let a = spawn();
+    let b = spawn();
+    let output = [
+        success(a.wait_with_output().unwrap()),
+        success(b.wait_with_output().unwrap()),
+    ];
+    assert_eq!(
+        output
+            .iter()
+            .filter(|text| text.lines().any(|line| line.starts_with("Published ")))
+            .count(),
+        1
+    );
+    assert_eq!(
+        output
+            .iter()
+            .filter(|text| text.contains("Already published "))
+            .count(),
+        1
+    );
+    assert_eq!(
+        output
+            .iter()
+            .map(|text| text.matches("Checking ").count())
+            .sum::<usize>(),
+        2
+    );
+    assert_eq!(fs::read(root.join(DESTINATION)).unwrap(), b"supported\n");
+    let journal = release_journal(root, id);
+    assert_eq!(journal["phase"], "published");
+    assert_eq!(journal["checks"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn release_recovers_after_commit_without_republishing_or_rechecking() {
+    let temp = release_fixture();
+    let root = temp.path();
+    let preview = success(release_preview(root, DESTINATION));
+    let id = plan_id(&preview);
+    let interrupted = release_command(root, id)
+        .env("ANYDOCK_TEST_STOP", "after-local-publish")
+        .output()
+        .unwrap();
+    assert_eq!(interrupted.status.code(), Some(71), "{interrupted:?}");
+    assert_eq!(release_journal(root, id)["phase"], "publishing");
+    let dest = root.join(DESTINATION);
+    let before = fs::metadata(&dest).unwrap().modified().unwrap() - Duration::from_secs(60);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&dest)
+        .unwrap()
+        .set_modified(before)
+        .unwrap();
+    fs::remove_file(root.join(ARTIFACT)).unwrap();
+    fs::remove_file(root.join(POLICY)).unwrap();
+    for marker in ["direct consumer/checked", "downstream/checked"] {
+        fs::remove_file(root.join(marker)).unwrap();
+    }
+    let retry = success(
+        release_command(root, id)
+            .env("ANYDOCK_TEST_DEPENDENCY", "fail")
+            .output()
+            .unwrap(),
+    );
+    assert!(retry.contains("Recovered publication "));
+    assert!(!retry.contains("Checking "));
+    assert_eq!(fs::read(&dest).unwrap(), b"supported\n");
+    assert_eq!(fs::metadata(&dest).unwrap().modified().unwrap(), before);
+    assert_eq!(release_journal(root, id)["phase"], "published");
+    let again = success(call(root, "recover", "fail", &[id], false));
+    assert!(again.contains("Already published "));
+    println!(
+        "plan {id}: exit 71 after commit, publishing -> published, same bytes and timestamp, zero check reruns"
+    );
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn release_can_resume_a_prepared_intent_only_with_current_inputs() {
+    for changed in [false, true] {
+        let temp = release_fixture();
+        let root = temp.path();
+        let preview = success(release_preview(root, DESTINATION));
+        let id = plan_id(&preview);
+        let stopped = release_command(root, id)
+            .env("ANYDOCK_TEST_STOP", "after-local-release-prepared")
+            .output()
+            .unwrap();
+        assert_eq!(stopped.status.code(), Some(71), "{stopped:?}");
+        assert_eq!(release_journal(root, id)["phase"], "prepared");
+        assert!(!root.join(DESTINATION).exists());
+        if changed {
+            write(
+                root,
+                "direct consumer/contract.txt",
+                "changed after checks\n",
+            );
+        }
+        let output = call(root, "recover", "fail", &[id], false);
+        if changed {
+            failure(output, "checked release inputs changed");
+            assert!(!root.join(DESTINATION).exists());
+        } else {
+            let recovered = success(output);
+            assert!(recovered.contains("Published "));
+            assert!(!recovered.contains("Checking "));
+            assert_eq!(release_journal(root, id)["phase"], "published");
+            assert_eq!(fs::read(root.join(DESTINATION)).unwrap(), b"supported\n");
+        }
+    }
+}
+
+#[test]
+#[cfg(debug_assertions)]
+fn release_leaves_missing_and_replaced_destinations_for_inspection() {
+    for replacement in [None, Some("different file\n")] {
+        let temp = release_fixture();
+        let root = temp.path();
+        let preview = success(release_preview(root, DESTINATION));
+        let id = plan_id(&preview);
+        let stopped = release_command(root, id)
+            .env("ANYDOCK_TEST_STOP", "after-local-publish")
+            .output()
+            .unwrap();
+        assert_eq!(stopped.status.code(), Some(71), "{stopped:?}");
+        fs::remove_file(root.join(DESTINATION)).unwrap();
+        if let Some(contents) = replacement {
+            write(root, DESTINATION, contents);
+        }
+        failure(
+            call(root, "recover", "pass", &[id], false),
+            "needs inspection",
+        );
+        failure(
+            release_command(root, id).output().unwrap(),
+            "needs inspection",
+        );
+        assert_eq!(release_journal(root, id)["phase"], "publishing");
+        assert_eq!(
+            fs::read_to_string(root.join(DESTINATION)).ok().as_deref(),
+            replacement
+        );
+    }
+}
+
 #[test]
 fn preview_is_opt_in_and_identifies_direct_and_transitive_checks() {
     let temp = tempfile::tempdir().unwrap();
