@@ -67,7 +67,7 @@ AnyDock resolves check executables before it runs them and records their SHA-256
 
 The publisher starts after all affected checks pass and AnyDock confirms that the checked bytes and resolved paths are current. It receives the receipt in `ANYDOCK_PREFLIGHT_RECEIPT`. Have the publisher verify the artifact against the receipt and stage those same bytes before it makes changes. Existing human release authorization applies.
 
-Receipts under `.anydock/dependency-preflights/` show the checked paths, hashes, consumer outcomes, and observed publisher result. A pending result or a change detected after the publisher started requires inspection before retry. The impact command only reads.
+Receipts under `.anydock/dependency-preflights/` show the checked paths, hashes, consumer outcomes, and observed publisher result. Pass `--receipt-directory <directory>` with an existing, canonical absolute path to write a check receipt outside the catalog instead. A pending result or a change detected after the publisher started requires inspection before retry. The impact command only reads.
 
 ### Preview and recover a local file release
 

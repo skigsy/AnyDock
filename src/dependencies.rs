@@ -43,6 +43,9 @@ pub enum Action {
     Check {
         #[command(flatten)]
         selection: Selection,
+        /// Existing, absolute directory for this check's durable receipt.
+        #[arg(long, value_name = "DIRECTORY")]
+        receipt_directory: Option<PathBuf>,
         /// Explicit release command and arguments after --.
         #[arg(last = true, value_name = "RELEASE_COMMAND")]
         publish: Vec<OsString>,
@@ -155,9 +158,13 @@ pub fn run(start: &Path, action: Action) -> Result<()> {
     let catalog = start.canonicalize()?;
     let mut bindings = Bindings::new();
     bind(&mut bindings, std::path::absolute(start)?, catalog.clone())?;
-    let (selection, publish) = match action {
-        Action::Impact { selection } => (selection, None),
-        Action::Check { selection, publish } => (selection, Some(publish)),
+    let (selection, publish, receipt_directory) = match action {
+        Action::Impact { selection } => (selection, None, None),
+        Action::Check {
+            selection,
+            publish,
+            receipt_directory,
+        } => (selection, Some(publish), receipt_directory),
         Action::Plan { request } => return release::preview(&catalog, bindings, request),
         Action::Release { request, plan, .. } => {
             return match plan {
@@ -212,8 +219,28 @@ pub fn run(start: &Path, action: Action) -> Result<()> {
         "configure a consumer check for each changed interface"
     );
 
-    let folder = directory(&catalog, ".anydock/dependency-preflights")?;
-    fs::create_dir_all(&folder)?;
+    let folder = match receipt_directory {
+        Some(requested) => {
+            ensure!(
+                requested.is_absolute(),
+                "receipt directory must be an absolute path"
+            );
+            let resolved = requested.canonicalize().with_context(|| {
+                format!("resolve receipt directory {}", display_native(&requested))
+            })?;
+            ensure!(resolved.is_dir(), "receipt destination must be a directory");
+            ensure!(
+                display_native(&resolved) == display_native(&requested),
+                "receipt directory redirects or uses a different spelling"
+            );
+            resolved
+        }
+        None => {
+            let folder = directory(&catalog, ".anydock/dependency-preflights")?;
+            fs::create_dir_all(&folder)?;
+            folder
+        }
+    };
     let pending = tempfile::NamedTempFile::new_in(&folder)?;
     let mut receipt = Receipt {
         started_at: chrono::Utc::now().to_rfc3339(),

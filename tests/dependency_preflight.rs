@@ -765,3 +765,88 @@ fn relative_publisher_resolves_in_the_catalog() {
     );
     assert!(root.join("published").is_file());
 }
+
+#[test]
+fn check_receipt_directory_writes_outside_catalog_and_rejects_invalid_paths() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    environment(root);
+
+    let external = tempfile::tempdir().unwrap();
+    let canonical = external.path().canonicalize().unwrap();
+    let canonical_str = canonical.to_string_lossy();
+    let canonical_arg = canonical_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&canonical_str)
+        .to_owned();
+
+    let missing = canonical.join("missing");
+    let missing_str = missing.to_string_lossy();
+    let missing_arg = missing_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&missing_str)
+        .to_owned();
+
+    let file_path = canonical.join("not-a-dir.txt");
+    fs::write(&file_path, "file\n").unwrap();
+    let file_str = file_path.to_string_lossy();
+    let file_arg = file_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&file_str)
+        .to_owned();
+
+    let alias_parent = tempfile::tempdir().unwrap();
+    let alias_base = alias_parent.path().canonicalize().unwrap();
+    let alias = alias_base.join("receipt-alias");
+    create_alias(&alias, &canonical);
+    let alias_str = alias.to_string_lossy();
+    let alias_arg = alias_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&alias_str)
+        .to_owned();
+
+    for (bad_dir, expected_error) in [
+        (
+            "relative-receipts",
+            "receipt directory must be an absolute path",
+        ),
+        (&missing_arg, "resolve receipt directory"),
+        (&file_arg, "receipt destination must be a directory"),
+        (
+            &alias_arg,
+            "receipt directory redirects or uses a different spelling",
+        ),
+    ] {
+        failure(
+            call(
+                root,
+                "check",
+                "pass",
+                &["--surface", "api", "--receipt-directory", bad_dir],
+                true,
+            ),
+            expected_error,
+        );
+        assert!(!root.join("published").exists());
+    }
+    remove_alias(&alias);
+
+    let output = success(call(
+        root,
+        "check",
+        "pass",
+        &["--surface", "api", "--receipt-directory", &canonical_arg],
+        true,
+    ));
+    assert!(output.contains("Starting the release command"));
+    assert!(root.join("published").is_file());
+    assert!(!root.join(".anydock/dependency-preflights").exists());
+    let receipts: Vec<_> = fs::read_dir(&canonical)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("json"))
+        .collect();
+    assert_eq!(receipts.len(), 1);
+    let saved: Value = serde_json::from_slice(&fs::read(&receipts[0]).unwrap()).unwrap();
+    assert_eq!(saved["outcome"], "release command exited successfully");
+}
